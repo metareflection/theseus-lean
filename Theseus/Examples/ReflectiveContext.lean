@@ -1,4 +1,5 @@
 import Theseus.Core
+import Theseus.Snapshot
 import Theseus.Examples.Observational
 
 namespace Theseus.Examples.ReflectiveContext
@@ -47,7 +48,7 @@ noncomputable def tryEvolve {α : Type u} {RootSpec : α → Prop} {S : Type v}
       realizes        := prop.realizes
     } shadowGate
   else
-    ({ v with nextGenId := v.nextGenId + 1 },
+    (v,
      .rejectedPreBoot "strengthens" "proposed spec does not strengthen active spec")
 
 theorem tryEvolve_monotone {α : Type u} {RootSpec : α → Prop} {S : Type v}
@@ -81,10 +82,10 @@ theorem tryEvolve_commits_when {α : Type u} {RootSpec : α → Prop} {S : Type 
     (hok : shadowGate prop.impl = .ok ()) :
     (tryEvolve v prop shadowGate).1.active.impl = prop.impl ∧
     (tryEvolve v prop shadowGate).1.active.spec = prop.nextSpec ∧
-    (tryEvolve v prop shadowGate).2 = .committed v.nextGenId := by
+    (tryEvolve v prop shadowGate).2 = .committed := by
   unfold tryEvolve
   split
-  · simp [Vessel.evolve, hok]
+  · simp [Vessel.evolve, Live.evolve, hok]
   · contradiction
 
 theorem tryEvolve_rejects_when {α : Type u} {RootSpec : α → Prop} {S : Type v}
@@ -326,11 +327,11 @@ theorem same_active_contextually_equiv {S : Type}
             | error e =>
                 have ha1 : (tryEvolve v1 prop sg).1.active = v1.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, hsg]
+                  · simp [Vessel.evolve, Live.evolve, hsg]
                   · contradiction
                 have ha2 : (tryEvolve v2 prop sg).1.active = v2.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, hsg]
+                  · simp [Vessel.evolve, Live.evolve, hsg]
                   · contradiction
                 exact ih ⟨by rw [ha1, ha2, himpl], by rw [ha1, ha2, hspec]⟩
             | ok _ =>
@@ -347,7 +348,6 @@ theorem same_active_contextually_equiv {S : Type}
 -- =========================================================================
 
 def genUnpadded : VerifiedGen CostQueryFn SpecP2ValueFn := {
-  genId           := 0
   name            := "cost-unpadded-p2-val"
   specName        := "P2_Value"
   specExpr        := "SpecP2ValueFn"
@@ -503,7 +503,7 @@ theorem rollback_restores_p2_contextual_class :
 
 /-- Boolean projection of whether a swap was admitted. -/
 def isCommitted : SwapOutcome → Bool
-  | .committed _ => true
+  | .committed => true
   | _            => false
 
 /--
@@ -512,7 +512,7 @@ on `[.propose dynPad12P2]` (without even querying), while `vesselP3Pad8` and `ve
 have identical admission decisions on EVERY proposal!
 -/
 theorem visible_admission_separates_specs_preserves_impl_refactor :
-    (tryEvolve vesselP2Pad8 dynPad12P2 costShadowGate).2 = .committed vesselP2Pad8.nextGenId ∧
+    (tryEvolve vesselP2Pad8 dynPad12P2 costShadowGate).2 = .committed ∧
     (tryEvolve vesselP3Pad8 dynPad12P2 costShadowGate).2 =
       .rejectedPreBoot "strengthens" "proposed spec does not strengthen active spec" ∧
     (∀ prop : DynamicProposal CostQueryFn,
@@ -531,17 +531,17 @@ theorem visible_admission_separates_specs_preserves_impl_refactor :
       | error e =>
           have o1 : (tryEvolve vesselP3Pad8 prop costShadowGate).2 = .rejectedShadow e := by
             unfold tryEvolve; split
-            · simp [Vessel.evolve, hsg]
+            · simp [Vessel.evolve, Live.evolve, hsg]
             · contradiction
           have o2 : (tryEvolve vesselP3Pad8Accum prop costShadowGate).2 = .rejectedShadow e := by
             unfold tryEvolve; split
-            · simp [Vessel.evolve, hsg]
+            · simp [Vessel.evolve, Live.evolve, hsg]
             · contradiction
           rw [o1, o2]
       | ok _ =>
           have o1 := (tryEvolve_commits_when vesselP3Pad8 prop costShadowGate h1 hsg).2.2
           have o2 := (tryEvolve_commits_when vesselP3Pad8Accum prop costShadowGate h2 hsg).2.2
-          rw [o1, o2]; rfl
+          rw [o1, o2]
     · have o1 := (tryEvolve_rejects_when vesselP3Pad8 prop costShadowGate hstr).2
       have o2 := (tryEvolve_rejects_when vesselP3Pad8Accum prop costShadowGate hstr).2
       rw [o1, o2]
@@ -636,11 +636,11 @@ theorem ext_eq_specs_contextually_equiv {S : Type} {obsEq : ObsEq} (heq : ObsEqu
             | error e =>
                 have ha1 : (tryEvolve v1 prop sg).1.active = v1.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, hsg]
+                  · simp [Vessel.evolve, Live.evolve, hsg]
                   · contradiction
                 have ha2 : (tryEvolve v2 prop sg).1.active = v2.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, hsg]
+                  · simp [Vessel.evolve, Live.evolve, hsg]
                   · contradiction
                 exact ih (fun q hq => by rw [ha1, ha2]; exact himpl q hq)
                          (fun f => by rw [ha1, ha2]; exact hspec f)
@@ -670,7 +670,7 @@ private theorem tryEvolve_preserves_obs_class {S : Type} {obsEq : ObsEq}
     | error _ =>
         have ha : (tryEvolve v prop sg).1.active = v.active := by
           unfold tryEvolve; split
-          · simp [Vessel.evolve, hsg]
+          · simp [Vessel.evolve, Live.evolve, hsg]
           · contradiction
         intro q hq; rw [ha]; exact hcur q hq
     | ok _ =>

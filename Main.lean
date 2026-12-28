@@ -19,9 +19,15 @@ def assertEq [BEq α] [Repr α] (label : String) (actual expected : α) : IO Uni
   if actual != expected then
     throw <| IO.userError s!"ASSERTION FAILED [{label}]: expected {repr expected}, got {repr actual}"
 
+def assertGen0Active (label : String) (v : Vessel Theseus.Examples.Allocator.AllocatorFn Theseus.Examples.Allocator.SpecP0 Nat) : IO Unit := do
+  assertEq s!"{label} keeps gen0 name" v.active.name v.gen0.name
+  assertEq s!"{label} keeps gen0 spec" v.active.specExpr v.gen0.specExpr
+  assertEq s!"{label} keeps gen0 behavior" (v.active.impl.run [10, 10, 10] 12) [10, 2, 0]
+  assertTrue s!"{label} keeps gen0 history" v.history.isEmpty
+
 def expectCommit (label : String) (res : Vessel α RootSpec S × LiveSwapOutcome) : IO (Vessel α RootSpec S) := do
   match res.2 with
-  | .committed _ _ => return res.1
+  | .committed _ => return res.1
   | .rejectedPreBoot st r =>
       throw <| IO.userError s!"Expected committed [{label}], rejectedPreBoot [{st}]:\n{r}"
   | .rejectedShadow r =>
@@ -34,8 +40,8 @@ def expectRejectPreBoot (label expectedStage : String)
       if st != expectedStage then
         throw <| IO.userError s!"Expected preBoot stage `{expectedStage}` [{label}], got `{st}`"
       return (res.1, s!"[{st}]")
-  | .committed gid _ =>
-      throw <| IO.userError s!"Expected rejectedPreBoot [{label}], but committed gen {gid}"
+  | .committed _ =>
+      throw <| IO.userError s!"Expected rejectedPreBoot [{label}], but committed"
   | .rejectedShadow r =>
       throw <| IO.userError s!"Expected rejectedPreBoot [{label}], got rejectedShadow: {r}"
 
@@ -43,8 +49,8 @@ def expectRejectShadow (label : String)
     (res : Vessel α RootSpec S × LiveSwapOutcome) : IO (Vessel α RootSpec S) := do
   match res.2 with
   | .rejectedShadow _ => return res.1
-  | .committed gid _ =>
-      throw <| IO.userError s!"Expected rejectedShadow [{label}], but committed gen {gid}"
+  | .committed _ =>
+      throw <| IO.userError s!"Expected rejectedShadow [{label}], but committed"
   | .rejectedPreBoot st r =>
       throw <| IO.userError s!"Expected rejectedShadow [{label}], got rejectedPreBoot [{st}]:\n{r}"
 
@@ -155,7 +161,7 @@ theorem impl_satisfies_next : LocalSpec impl := equalShare_satisfies_p0
     let (v', tag) ← expectRejectPreBoot label expectedStage
       (← evolveLive live allocDomain v prop fairnessShadowGate)
     v := v'
-    assertEq s!"{label} leaves gen0 active" v.active.genId 0
+    assertGen0Active label v
     IO.println s!"  - {label}: rejected {tag}"
 
 -- =========================================================================
@@ -180,7 +186,7 @@ theorem impl_satisfies_next : SpecP0 impl := zeros_satisfies_p0
   }
   let v0 ← expectRejectShadow "zeros fails fairnessShadowGate"
     (← evolveLive live allocDomain v0 zerosProp fairnessShadowGate)
-  assertEq "zeros shadow rejection keeps gen0" v0.active.genId 0
+  assertGen0Active "zeros shadow rejection" v0
 
   -- Pre-boot rejection: `hybrid` passes all 3 probes, rejected by Lean kernel
   let hybridProp : SourceProposal := {
@@ -390,7 +396,7 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
   assertEq "verified NI composition" safeA safeB
   IO.println s!"  - reflective trace checks:  trigger leak {leakA.outs} vs {leakB.outs}; veto paradox {vetoA.outs} vs {vetoB.outs}; composed NI {safeA.outs}"
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
   let live ← initLiveEnv #[
     `Theseus.Core,
     `Theseus.LiveGate,
@@ -398,6 +404,7 @@ def main : IO Unit := do
     `Theseus.Examples.NonInterference,
     `Theseus.Examples.Observational
   ]
+  let live ← Theseus.Snapshot.attach live args
   runGateSecurityAudit live
   runAllocatorDemo live
   runNonInterferenceDemo live

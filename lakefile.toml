@@ -9,3 +9,8 @@ name = "Theseus"
 name = "theseus"
 root = "Main"
 supportInterpreter = true
+
+[[require]]
+name = "leansqlite"
+git = "https://github.com/leanprover/leansqlite.git"
+rev = "v4.37.0"

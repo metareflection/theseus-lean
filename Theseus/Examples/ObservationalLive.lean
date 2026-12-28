@@ -1,5 +1,6 @@
 import Theseus.Core
 import Theseus.LiveGate
+import Theseus.Snapshot
 import Theseus.Examples.Observational
 
 namespace Theseus.Examples.ObservationalLive
@@ -38,7 +39,7 @@ def runLiveCostTrace (live : LiveEnv) (v0 : CostVessel) (trace : List QueryInput
     if let some prop := trigger v step res then
       let (vNext, swapOut) ← evolveLive live costDomain v prop costShadowGate
       match swapOut with
-      | .committed _ _ =>
+      | .committed _ =>
           v := vNext
       | .rejectedPreBoot stage reason =>
           throw <| IO.userError s!"Triggered swap `{prop.name}` rejected at preBoot [{stage}]:\n{reason}"
@@ -329,7 +330,7 @@ private def assertEqIO [BEq α] [Repr α] (label : String) (actual expected : α
 
 private def expectLiveCommit (label : String) (res : CostVessel × LiveSwapOutcome) : IO CostVessel := do
   match res.2 with
-  | .committed _ _ => return res.1
+  | .committed _ => return res.1
   | .rejectedPreBoot st r =>
       throw <| IO.userError s!"Expected commit [{label}], rejectedPreBoot [{st}]:\n{r}"
   | .rejectedShadow r =>
@@ -342,8 +343,8 @@ private def expectLiveRejectPreBoot (label expectedStage : String)
       if st != expectedStage then
         throw <| IO.userError s!"Expected preBoot stage `{expectedStage}` [{label}], got `{st}`"
       return res.1
-  | .committed gid _ =>
-      throw <| IO.userError s!"Expected rejectedPreBoot [{label}], but committed gen {gid}"
+  | .committed _ =>
+      throw <| IO.userError s!"Expected rejectedPreBoot [{label}], but committed"
   | .rejectedShadow r =>
       throw <| IO.userError s!"Expected rejectedPreBoot [{label}], got rejectedShadow: {r}"
 

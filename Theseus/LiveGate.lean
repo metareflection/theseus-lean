@@ -9,9 +9,18 @@ open Lean
 def allowedAxioms : Array Name :=
   #[``propext, ``Classical.choice, ``Quot.sound]
 
+structure SourceProposal where
+  name        : String
+  specName    : String
+  specExpr    : String
+  implSource  : String
+  proofSource : String
+  rawSource   : Option String := none
+
 /-- Cached base `Environment` imported once from compiled `.olean` modules. -/
 structure LiveEnv where
-  baseEnv : Environment
+  baseEnv  : Environment
+  onAccept : String → String → Option String → SourceProposal → IO Unit := fun _ _ _ _ => pure ()
 
 /-- Initialize `.olean` search path and import `modules` once for repeated fast live checks. -/
 unsafe def initLiveEnvUnsafe (modules : Array Name) : IO LiveEnv := do
@@ -61,14 +70,6 @@ Candidates provide only:
 Root anchoring (`NextSpec → RootSpec`) is derived automatically by transitivity in `Vessel.evolve`
 (and at Gen 0 boot `PrevSpec` is `RootSpec`, so `Candidate.strengthens` discharges it directly).
 -/
-structure SourceProposal where
-  name        : String
-  specName    : String
-  specExpr    : String
-  implSource  : String
-  proofSource : String
-  rawSource   : Option String := none
-
 def SourceProposal.candidateSource (openNamespace : String) (p : SourceProposal) : String :=
   match p.rawSource with
   | some raw => raw
@@ -82,7 +83,7 @@ inductive CheckResult (α : Type) where
 
 /-- Outcome of a full live two-gate transition (`preBootGate` in Lean kernel + `shadowGate`). -/
 inductive LiveSwapOutcome where
-  | committed (genId : Nat) (axioms : Array Name)
+  | committed (axioms : Array Name)
   | rejectedPreBoot (stage : String) (reason : String)
   | rejectedShadow (reason : String)
   deriving Repr, BEq, DecidableEq
@@ -199,7 +200,6 @@ def proposal : RatchetProposal {domain.implTypeExpr} RootSpec := \{
 }
 
 def gen0 : {domain.genBoxExpr} := {domain.genBoxCtor} \{
-  genId           := 0
   name            := proposal.name
   specName        := proposal.specName
   specExpr        := proposal.specExpr
@@ -317,41 +317,5 @@ opaque verifyProposalFor {α : Type} {RootSpec : α → Prop} {GenBox PropBox : 
     (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
     (active : VerifiedGen α RootSpec) (prop : SourceProposal) :
     IO (CheckResult (RatchetProposal α active.spec))
-
-/--
-Boot a live `Vessel` at Generation 0 by verifying `gen0Prop` against `domain.rootSpecExpr`
-in Lean's kernel and installing the extracted `VerifiedGen` as permanent `gen0` and `active`.
--/
-def bootLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
-    (gen0Prop : SourceProposal) (initState : S) :
-    IO (Except String (Vessel α RootSpec S × Array Name)) := do
-  match ← verifyBootGen live domain gen0Prop with
-  | .rejected stage reason => return .error s!"Gen 0 boot rejected [{stage}]: {reason}"
-  | .admitted g0 axs => return .ok (Vessel.boot g0 initState, axs)
-
-/--
-End-to-end live two-gate evolution on a running `Vessel`:
-1. Reads `v.active.specExpr` directly from the active `Vessel` (never from caller).
-2. Runs Lean's kernel (`verifyProposalFor`) BEFORE invoking the candidate (`preBootGate`).
-3. Only if kernel verification and axiom audit succeed does it delegate directly to
-   `Core.Vessel.evolve v checkedProp shadowGate` (which derives `nextSpec → RootSpec` by
-   transitivity, runs `shadowGate`, and commits to `v.active` pushing `v.active` to `v.history`).
--/
-def evolveLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
-    (v : Vessel α RootSpec S)
-    (prop : SourceProposal)
-    (shadowGate : α → Except String Unit) :
-    IO (Vessel α RootSpec S × LiveSwapOutcome) := do
-  match ← verifyProposalFor live domain v.active prop with
-  | .rejected stage reason =>
-      return ({ v with nextGenId := v.nextGenId + 1 }, .rejectedPreBoot stage reason)
-  | .admitted checkedProp axs =>
-      let (v', outcome) := v.evolve checkedProp shadowGate
-      match outcome with
-      | .committed gid       => return (v', .committed gid axs)
-      | .rejectedShadow msg  => return (v', .rejectedShadow msg)
-      | .rejectedPreBoot s r => return (v', .rejectedPreBoot s r)
 
 end Theseus.LiveGate
