@@ -1,6 +1,7 @@
 name = "theseus"
 version = "0.1.0"
 defaultTargets = ["Theseus", "theseus"]
+testDriver = "test_snapshots"
 
 [[lean_lib]]
 name = "Theseus"
@@ -9,6 +10,11 @@ name = "Theseus"
 name = "theseus"
 root = "Main"
 supportInterpreter = true
+
+[[lean_exe]]
+name = "test_snapshots"
+root = "Tests.Snapshots"
+needs = ["theseus"]
 
 [[require]]
 name = "leansqlite"
