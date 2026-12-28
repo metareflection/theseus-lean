@@ -1,0 +1,88 @@
+# The Essence of Theseus
+
+## Present behavior vs. possible futures
+
+Conventional verification checks a program against a fixed contract: *does this implementation behave properly now?*
+
+A reflective system carries two distinct pieces of state:
+
+1. **Its active implementation**, which determines **present behavior**.
+2. **Its active specification**, which determines **possible futures** — the set of replacements the host is willing to admit next.
+
+When a running system can evolve both, two changes decouple that are usually conflated:
+
+- **Changing the future without changing the present:** tightening the specification while keeping the implementation byte-identical leaves every present query unchanged, yet narrows which future implementations can ever be installed.
+- **Changing the implementation without changing observable behavior:** once the specification is tight with respect to what an observer can see, the system can still swap in a structurally different implementation, yet no observer can distinguish the new execution from the old one — or even detect that a swap occurred.
+
+One asymmetry keeps self-modification governable: the running system may only **narrow** its own future (a monotone specification ratchet). Only the host operator calling **rollback** may widen it again, restoring an earlier contract without violating the immutable root guarantee.
+
+---
+
+## The minimal kernel
+
+Strip away the examples and the core is three structures and two transitions (`Theseus/Core.lean`):
+
+- `VerifiedGen α RootSpec`: an executable implementation `impl : α`, its active specification `spec : α → Prop`, a proof that `spec` implies the immutable `RootSpec`, and a proof that `impl` satisfies `spec`.
+- `RatchetProposal α RootSpec PrevSpec`: a candidate `(impl, nextSpec)` carrying proofs that `nextSpec` implies `PrevSpec` (monotone strengthening), `nextSpec` implies `RootSpec`, and `impl` satisfies `nextSpec`.
+- `Vessel α RootSpec S`: the permanent Generation 0 keel `gen0`, the currently serving generation `active`, a rollback stack `history`, and durable session state `S`.
+
+The two transitions enforce four laws:
+
+1. **Root preservation:** `v.active.impl` always satisfies `RootSpec`.
+2. **Monotone ratcheting:** every committed `evolve` strengthens `v.active.spec`.
+3. **Shadow isolation:** empirical probes (`shadowGate`) test candidates without mutating `v.sessionState`.
+4. **Unbrickable rollback:** `v.rollback` restores the previous verified generation — both its code and its specification contract — preserving `RootSpec` and `v.sessionState`.
+
+At runtime (`Theseus/LiveGate.lean`), the active `Vessel` supplies its current contract expression to Lean's kernel as `PrevSpec`. Lean checks the candidate and `RatchetProposal` before any candidate code runs; only a kernel-verified, axiom-audited, shadow-tested generation is installed as `v.active` to serve subsequent queries and constrain future swaps.
+
+---
+
+## Why verifying every version is not enough
+
+Take non-interference over a store of public and secret records: changing secret records must never change what a public observer sees.
+
+Suppose version A (`denyAll`, returning `[]`) is proved non-interfering, and version B (`complete`, returning all matching public records) is proved non-interfering. **Switching from A to B can still leak a secret:**
+
+- **Trigger leak (`per_gen_ni_insufficient`):** if the system upgrades from A to B when total record count exceeds 3, the next query returns `[]` vs. `[10]`, revealing hidden secret records.
+- **Veto-gate paradox (`secret_gate_insufficient`):** even if every policy *and* the reflection trigger are proved non-interfering, an admission gate that merely defers upgrades while a secret is present still leaks. Two executions start on A, end on B, and receive identical public input on step 2 after the secret has vanished — yet return `[10]` vs. `[]` because one upgraded earlier than the other. The system remembered the secret in the timing of its own evolution.
+- **Meta-trigger leak (`meta_trigger_leak`):** even when every first-order evolution strategy is proved non-interfering, a second-order strategy that chooses *which* verified strategy to install based on a secret leaks on step 3.
+
+Verifying every program a system may become does not suffice to verify the process of becoming. The active program is itself state, so trace non-interference requires non-interference across computation, evolution strategy, meta-strategy, and admission gate (`reflective_trace_ni`, `open_reflective_trace_ni`).
+
+---
+
+## Ratchet immunity and observational maximality
+
+There is a second way to close the evolution channel — not by policing every trigger and gate, but by removing the wiggle room that lets switching versions communicate anything.
+
+Switching from one legal version to another can only leak if the active specification permits **multiple observationally distinguishable behaviors** on the same public view (latitude). Parameterize observation by any relation `ObsEq` on outcomes (`Theseus/Examples/Observational.lean`), and call a specification *observationally tight* (`SpecImpliesObsNI`) when any two legal outcomes on low-equivalent inputs are `ObsEq`-equivalent. Once the monotone ratchet reaches such an anchor:
+
+1. **Ratchet immunity (`obs_ratchet_immunity`):** trace non-interference under `ObsEq` holds across arbitrary finite traces — with **zero** non-interference assumptions on triggers, meta-strategies, synthesizers, or veto gates.
+2. **Observational maximality (`obs_maximality`):** for any transitive `ObsEq`, every subsequent realizable strengthening preserves the exact set of observable outcomes modulo `ObsEq`. Specification evolution has reached its observable limit, while implementation malleability remains open.
+
+---
+
+## Maximality is relative to the observer
+
+Tightness is never absolute. It depends on what the observer can distinguish.
+
+Under pure output observation (`ObsValueEq`), `P2` (*return all matching public records*) is tight, maximal, and immune to evolution-channel leaks. Enrich the observer to also see logical step count (`ObsCostEq`), and two things break at once:
+
+1. An unpadded `P2` scan leaks secret count directly through `cost` (`1` vs. `4`; `value_p2_fails_cost_ni`).
+2. Requiring every policy to be individually cost-non-interfering (`P2_CostNI`) is still not enough: `pad8` and `pad12` are each cost-non-interfering, yet `P2_CostNI` leaves fresh latitude along the cost axis. Switching from `pad8` to `pad12` on a secret-bearing step keeps return values identical (`[[10, 25], [10, 25]]`) while costs diverge (`[8, 8]` vs. `[8, 12]`; `enrichment_reopens_evolution_channel`).
+
+Climbing one more rung to `P3_FixedCost8` (*return all matching public records in exactly 8 steps*) closes the cost channel and restores exact maximality under `ObsCostEq` (`enrichment_breaks_maximality_and_p3_restores_it`).
+
+On the live vessel (`Theseus/Examples/ObservationalLive.lean`), this yields a concrete three-part symmetry:
+
+| Live vessel operation | What stays the same | What changes |
+|---|---|---|
+| Ratchet `P2_CostNI → P3_FixedCost8` (byte-identical `pad8Rec`) | Implementation & present `(out, cost)` | Future admissibility (`pad12` rejected by Lean's kernel) |
+| Refactor `pad8Rec → pad8Accum` under `P3_FixedCost8` | Observable `(out, cost)` | Installed implementation |
+| Host `rollback` (`P3_FixedCost8 → P2_CostNI`) | Root safety & durable session state | Future admissibility (`pad12` re-admitted; cost leak re-opens) |
+
+---
+
+## The single takeaway
+
+In a reflective system, **implementations determine present behavior, while specifications determine possible futures**. Verifying each version alone cannot secure the transitions between versions while behavioral latitude remains; ratcheting to an observationally tight specification closes the evolution channel without freezing the code — until a richer observer opens a new axis of latitude and requires ratcheting again.
