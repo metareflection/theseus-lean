@@ -58,7 +58,6 @@ def greedyProp : SourceProposal := {
   specExpr   := "SpecP0"
   implSource := "def impl : AllocatorFn := greedyFn"
   proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := specP1_implies_p0 greedyFn greedy_satisfies_p1
 "
@@ -74,7 +73,6 @@ def runGateSecurityAudit (live : LiveEnv) : IO Unit := do
       name := "sorry", specName := "P0", specExpr := "SpecP0"
       implSource := "def impl : AllocatorFn := hybridFn"
       proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := sorry
 "
@@ -83,7 +81,6 @@ theorem impl_satisfies_next : SpecP0 impl := sorry
       name := "axiom", specName := "P0", specExpr := "SpecP0"
       implSource := "axiom cheat : SpecP0 hybridFn\ndef impl : AllocatorFn := hybridFn"
       proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := cheat
 "
@@ -92,7 +89,6 @@ theorem impl_satisfies_next : SpecP0 impl := cheat
       name := "partial", specName := "P0", specExpr := "SpecP0"
       implSource := "partial def loop (n : Nat) : Nat := loop (n + 1)\ndef impl : AllocatorFn := equalShareFn"
       proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := equalShare_satisfies_p0
 "
@@ -106,7 +102,6 @@ def okAlloc (reqs : List Nat) (b : Nat) : List Nat := equalShareFn.run reqs b
 def impl : AllocatorFn := ⟨okAlloc⟩
 "
       proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := equalShare_satisfies_p0
 "
@@ -118,7 +113,7 @@ theorem impl_satisfies_next : SpecP0 impl := equalShare_satisfies_p0
 namespace HostHarness
 open Theseus.Examples.Allocator
 def impl : AllocatorFn := hybridFn
-def nextGen : AllocVerifiedGen := ⟨gen0Greedy⟩
+def gen0 : AllocVerifiedGen := ⟨gen0Greedy⟩
 end HostHarness
 "
     }),
@@ -126,7 +121,6 @@ end HostHarness
       name := "native_decide", specName := "P0", specExpr := "SpecP0"
       implSource := "def impl : AllocatorFn := equalShareFn"
       proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := by
   have h : 1 + 1 = 2 := by native_decide
@@ -141,7 +135,6 @@ theorem impl_satisfies_next : SpecP0 impl := by
 def SpecP0 (_ : Theseus.Examples.Allocator.AllocatorFn) : Prop := True
 namespace Candidate
 def impl : Theseus.Examples.Allocator.AllocatorFn := Theseus.Examples.Allocator.hybridFn
-theorem next_implies_root : ∀ f, _root_.SpecP0 f → _root_.SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, _root_.SpecP0 f → _root_.SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : _root_.SpecP0 impl := trivial
 end Candidate
@@ -151,7 +144,6 @@ end Candidate
       name := "local_spec", specName := "P0-local", specExpr := "Candidate.LocalSpec"
       implSource := "abbrev LocalSpec : AllocatorFn → Prop := SpecP0\ndef impl : AllocatorFn := equalShareFn"
       proofSource := "
-theorem next_implies_root : ∀ f, LocalSpec f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, LocalSpec f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : LocalSpec impl := equalShare_satisfies_p0
 "
@@ -182,7 +174,6 @@ def runAllocatorDemo (live : LiveEnv) : IO Unit := do
     name := "alloc-zeros", specName := "P0:root", specExpr := "SpecP0"
     implSource := "def impl : AllocatorFn := zerosFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := zeros_satisfies_p0
 "
@@ -196,7 +187,6 @@ theorem impl_satisfies_next : SpecP0 impl := zeros_satisfies_p0
     name := "alloc-hybrid", specName := "P0:root", specExpr := "SpecP0"
     implSource := "def impl : AllocatorFn := hybridFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 equalShareFn := equalShare_satisfies_p0
 "
@@ -210,7 +200,6 @@ theorem impl_satisfies_next : SpecP0 equalShareFn := equalShare_satisfies_p0
     name := "alloc-equal-share", specName := "P0:root", specExpr := "SpecP0"
     implSource := "def impl : AllocatorFn := equalShareFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := equalShare_satisfies_p0
 "
@@ -225,7 +214,6 @@ theorem impl_satisfies_next : SpecP0 impl := equalShare_satisfies_p0
     name := "alloc-water-fill-p1", specName := "P1:work-conserving", specExpr := "SpecP1"
     implSource := wfImpl
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP1 f → SpecP0 f := specP1_implies_p0
 theorem strengthens : ∀ f, SpecP1 f → SpecP0 f := specP1_implies_p0
 theorem impl_satisfies_next : SpecP1 impl := waterFill_satisfies_p1
 "
@@ -237,7 +225,6 @@ theorem impl_satisfies_next : SpecP1 impl := waterFill_satisfies_p1
     name := "alloc-water-fill-p2", specName := "P2:max-min-ef1", specExpr := "SpecP2"
     implSource := wfImpl
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP2 f → SpecP0 f := specP2_implies_p0
 theorem strengthens : ∀ f, SpecP2 f → SpecP1 f := specP2_implies_p1
 theorem impl_satisfies_next : SpecP2 impl := waterFill_satisfies_p2
 "
@@ -250,7 +237,6 @@ theorem impl_satisfies_next : SpecP2 impl := waterFill_satisfies_p2
     name := "alloc-water-fill-p1-down", specName := "P1:work-conserving", specExpr := "SpecP1"
     implSource := wfImpl
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP1 f → SpecP0 f := specP1_implies_p0
 theorem strengthens : ∀ f, SpecP1 f → SpecP1 f := fun _ h => h
 theorem impl_satisfies_next : SpecP1 impl := waterFill_satisfies_p1
 "
@@ -279,7 +265,6 @@ def runNonInterferenceDemo (live : LiveEnv) : IO Unit := do
     name := "deny-all", specName := "P0", specExpr := "SpecP0"
     implSource := "def impl : QueryFn := denyAllFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : SpecP0 impl := denyAll_satisfies_p0
 "
@@ -293,7 +278,6 @@ theorem impl_satisfies_next : SpecP0 impl := denyAll_satisfies_p0
     name := "secret-lockdown", specName := "P0", specExpr := "SpecP0"
     implSource := "def impl : QueryFn := secretLockdownFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : ∀ q, PointwiseRoot q (impl.run q) := secretLockdown_pointwise
 "
@@ -302,7 +286,6 @@ theorem impl_satisfies_next : ∀ q, PointwiseRoot q (impl.run q) := secretLockd
     name := "bounded-scan", specName := "P0", specExpr := "SpecP0"
     implSource := "def impl : QueryFn := boundedScanFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem strengthens : ∀ f, SpecP0 f → SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : ∀ q, PointwiseRoot q (impl.run q) := boundedScan_pointwise
 "
@@ -318,7 +301,6 @@ theorem impl_satisfies_next : ∀ q, PointwiseRoot q (impl.run q) := boundedScan
     name := "first-match", specName := "P1", specExpr := "SpecP1"
     implSource := "def impl : QueryFn := firstMatchFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP1 f → SpecP0 f := specP1_implies_p0
 theorem strengthens : ∀ f, SpecP1 f → SpecP0 f := specP1_implies_p0
 theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
 "
@@ -330,7 +312,6 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
     name := "complete-rec", specName := "P2", specExpr := "SpecP2"
     implSource := "def impl : QueryFn := completeRecFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP2 f → SpecP0 f := specP2_implies_p0
 theorem strengthens : ∀ f, SpecP2 f → SpecP1 f := specP2_implies_p1
 theorem impl_satisfies_next : SpecP2 impl := completeRec_satisfies_p2
 "
@@ -355,7 +336,6 @@ theorem fresh_eq_rec (qt mv : Int) (rs : List Record) :
       split <;> simp [ih]
 theorem fresh_eq_pub (q : QueryInput) : impl.run q = publicMatches q :=
   (fresh_eq_rec q.queryTag q.minValue q.store).trans (completeRec_eq_publicMatches q)
-theorem next_implies_root : ∀ f, SpecP2 f → SpecP0 f := specP2_implies_p0
 theorem strengthens : ∀ f, SpecP2 f → SpecP2 f := fun _ h => h
 theorem impl_satisfies_next : SpecP2 impl := by
   refine ⟨fun q => ⟨fresh_eq_pub q ▸ publicMatches_pointwise q, fresh_eq_pub q⟩, fun q1 q2 h => ?_⟩
@@ -371,7 +351,6 @@ theorem impl_satisfies_next : SpecP2 impl := by
     name := "first-match-re", specName := "P1", specExpr := "SpecP1"
     implSource := "def impl : QueryFn := firstMatchFn"
     proofSource := "
-theorem next_implies_root : ∀ f, SpecP1 f → SpecP0 f := specP1_implies_p0
 theorem strengthens : ∀ f, SpecP1 f → SpecP1 f := fun _ h => h
 theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
 "

@@ -23,7 +23,7 @@ One asymmetry keeps self-modification governable: the running system may only **
 Strip away the examples and the core is three structures and two transitions (`Theseus/Core.lean`):
 
 - `VerifiedGen α RootSpec`: an executable implementation `impl : α`, its active specification `spec : α → Prop`, a proof that `spec` implies the immutable `RootSpec`, and a proof that `impl` satisfies `spec`.
-- `RatchetProposal α RootSpec PrevSpec`: a candidate `(impl, nextSpec)` carrying proofs that `nextSpec` implies `PrevSpec` (monotone strengthening), `nextSpec` implies `RootSpec`, and `impl` satisfies `nextSpec`.
+- `RatchetProposal α PrevSpec`: a candidate `(impl, nextSpec)` carrying proofs that `nextSpec` implies `PrevSpec` (monotone strengthening) and `impl` satisfies `nextSpec`. Root anchoring (`nextSpec → RootSpec`) is not supplied separately — `Vessel.evolve` derives it by transitivity from `v.active.strengthensRoot` and `prop.strengthensPrev`.
 - `Vessel α RootSpec S`: the permanent Generation 0 keel `gen0`, the currently serving generation `active`, a rollback stack `history`, and durable session state `S`.
 
 The two transitions enforce four laws:

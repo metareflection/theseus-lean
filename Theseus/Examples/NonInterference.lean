@@ -755,18 +755,25 @@ theorem meta_trigger_leak :
     rw [hstep2]
     rfl
 
-/-- Nominal zero-parameter wrapper enabling `LiveGate` extraction of a verified `QueryFn` generation. -/
+/-- Nominal zero-parameter wrappers enabling `LiveGate` extraction of verified `QueryFn` generations & proposals. -/
 structure QueryVerifiedGen where
   gen : VerifiedGen QueryFn SpecP0
 
-def queryDomain : LiveGate.LiveDomain QueryFn SpecP0 QueryVerifiedGen := {
+structure QueryCheckedProposal where
+  val : LiveGate.CheckedProposal QueryFn
+
+def queryDomain : LiveGate.LiveDomain QueryFn SpecP0 QueryVerifiedGen QueryCheckedProposal := {
   openNamespace := "Theseus.Examples.NonInterference"
   implTypeExpr  := "QueryFn"
   rootSpecExpr  := "SpecP0"
-  boxTypeName   := ``QueryVerifiedGen
-  boxTypeExpr   := "QueryVerifiedGen"
-  boxCtorExpr   := "QueryVerifiedGen.mk"
-  unbox         := QueryVerifiedGen.gen
+  genBoxName    := ``QueryVerifiedGen
+  genBoxExpr    := "QueryVerifiedGen"
+  genBoxCtor    := "QueryVerifiedGen.mk"
+  unboxGen      := QueryVerifiedGen.gen
+  propBoxName   := ``QueryCheckedProposal
+  propBoxExpr   := "QueryCheckedProposal"
+  propBoxCtor   := "QueryCheckedProposal.mk"
+  unboxProp     := QueryCheckedProposal.val
 }
 
 end Theseus.Examples.NonInterference

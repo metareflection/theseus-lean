@@ -29,27 +29,37 @@ unsafe def initLiveEnvUnsafe (modules : Array Name) : IO LiveEnv := do
 @[implemented_by initLiveEnvUnsafe]
 opaque initLiveEnv (modules : Array Name) : IO LiveEnv
 
+/-- Existentially packaged kernel-checked `RatchetProposal` for nominal `evalConstCheck` extraction. -/
+structure CheckedProposal (α : Type) where
+  prevSpec : α → Prop
+  prop     : RatchetProposal α prevSpec
+
 /--
 Domain binding connecting a typed `Vessel α RootSpec S` to Lean's dynamic kernel gate.
-`Box` is a zero-parameter nominal wrapper around `VerifiedGen α RootSpec` so `evalConstCheck`
-verifies the exact nominal type before unboxing the runtime closure and metadata.
+- `GenBox` is a zero-parameter nominal wrapper around `VerifiedGen α RootSpec` (used by `bootLive`).
+- `PropBox` is a zero-parameter nominal wrapper around `CheckedProposal α` (used by `evolveLive`).
 -/
-structure LiveDomain (α : Type) (RootSpec : α → Prop) (Box : Type) where
+structure LiveDomain (α : Type) (RootSpec : α → Prop) (GenBox PropBox : Type) where
   openNamespace : String
   implTypeExpr  : String
   rootSpecExpr  : String
-  boxTypeName   : Name
-  boxTypeExpr   : String
-  boxCtorExpr   : String
-  unbox         : Box → VerifiedGen α RootSpec
+  genBoxName    : Name
+  genBoxExpr    : String
+  genBoxCtor    : String
+  unboxGen      : GenBox → VerifiedGen α RootSpec
+  propBoxName   : Name
+  propBoxExpr   : String
+  propBoxCtor   : String
+  unboxProp     : PropBox → CheckedProposal α
 
 /--
 A source-level self-modification proposal submitted to a live `Vessel`.
-Separating `implSource` from `proofSource` makes it directly inspectable when:
-- two proposals share a byte-identical implementation while tightening `specExpr`, or
-- two proposals swap implementations while holding `specExpr` fixed.
-Optional `rawSource` overrides the standard `namespace Candidate` wrapper (used by adversarial
-gate tests such as `HostHarness` forgery).
+Candidates provide only:
+- `Candidate.impl : <implType>`
+- `Candidate.strengthens : ∀ f, NextSpec f → PrevSpec f`
+- `Candidate.impl_satisfies_next : NextSpec Candidate.impl`
+Root anchoring (`NextSpec → RootSpec`) is derived automatically by transitivity in `Vessel.evolve`
+(and at Gen 0 boot `PrevSpec` is `RootSpec`, so `Candidate.strengthens` discharges it directly).
 -/
 structure SourceProposal where
   name        : String
@@ -96,7 +106,7 @@ def validateSpecExpr (label s : String) : Except String Unit := do
     throw s!"Comments in {label} expression are forbidden"
   return ()
 
-/-- Audit every constant added between `prevEnv` and `env`: optional namespace confinement, no `unsafe`, `axiom`, `opaque`/`partial`, `@[implemented_by]`, `@[extern]`, or reserved name shadowing. -/
+/-- Audit every constant added between `prevEnv` and `env`: namespace confinement, no `unsafe`, `axiom`, `opaque`/`partial`, `@[implemented_by]`, `@[extern]`, or reserved name shadowing. -/
 def auditAddedConstants (prevEnv env : Environment) (reservedDecls : List Name)
     (requiredPrefix : Option Name) (role : String) :
     Except String Unit := do
@@ -150,8 +160,8 @@ Verify that `specExpr` elaborates cleanly as a closed predicate `<implTypeExpr> 
 directly in `live.baseEnv` (independent of any candidate-local declarations!), adds no
 forbidden constants, and uses only allowed foundational axioms.
 -/
-def verifySpecClosedInBaseEnv {α : Type} {RootSpec : α → Prop} {Box : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec Box) (label specExpr : String) :
+def verifySpecClosedInBaseEnv {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox) (label specExpr : String) :
     IO (Except String Unit) := do
   if let .error e := validateSpecExpr label specExpr then
     return .error e
@@ -167,61 +177,73 @@ def verifySpecClosedInBaseEnv {α : Type} {RootSpec : α → Prop} {Box : Type}
       | .error e => return .error e
       | .ok _ => return .ok ()
 
-/-- Build the immutable host verification harness anchored to `prevSpecExpr` (from `v.active.specExpr`) and `rootSpecExpr`. -/
-def mkRatchetHarness {α : Type} {RootSpec : α → Prop} {Box : Type}
-    (domain : LiveDomain α RootSpec Box)
-    (genId : Nat) (prevSpecExpr : String) (prop : SourceProposal) : String :=
+/-- Immutable host harness for Gen 0 boot (`PrevSpec := RootSpec`). -/
+def mkBootHarness {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type}
+    (domain : LiveDomain α RootSpec GenBox PropBox) (prop : SourceProposal) : String :=
   s!"
 namespace HostHarness
 open Theseus
 open {domain.openNamespace}
 
 abbrev RootSpec : {domain.implTypeExpr} → Prop := ({domain.rootSpecExpr})
-abbrev PrevSpec : {domain.implTypeExpr} → Prop := ({prevSpecExpr})
 abbrev NextSpec : {domain.implTypeExpr} → Prop := ({prop.specExpr})
 
-def proposal : RatchetProposal {domain.implTypeExpr} RootSpec PrevSpec := \{
+def proposal : RatchetProposal {domain.implTypeExpr} RootSpec := \{
   name            := {reprStr prop.name}
   specName        := {reprStr prop.specName}
   specExpr        := {reprStr prop.specExpr}
   nextSpec        := NextSpec
   impl            := Candidate.impl
   strengthensPrev := Candidate.strengthens
-  strengthensRoot := Candidate.next_implies_root
   realizes        := Candidate.impl_satisfies_next
 }
 
-def nextGen : {domain.boxTypeExpr} := {domain.boxCtorExpr} \{
-  genId           := {genId}
+def gen0 : {domain.genBoxExpr} := {domain.genBoxCtor} \{
+  genId           := 0
   name            := proposal.name
   specName        := proposal.specName
   specExpr        := proposal.specExpr
   spec            := proposal.nextSpec
   impl            := proposal.impl
-  strengthensRoot := proposal.strengthensRoot
+  strengthensRoot := proposal.strengthensPrev
   realizes        := proposal.realizes
 }
 end HostHarness
 "
 
-/--
-Two-phase Lean-kernel `preBootGate` returning a full `VerifiedGen α RootSpec`:
-1. Validates `prevSpecExpr`, `nextSpecExpr`, and `rootSpecExpr`.
-2. Elaborates `prop`'s candidate source in isolation on `live.baseEnv` (no `import` headers),
-   rejecting syntax/type errors, `unsafe`, `axiom`, `opaque`/`partial`, `@[implemented_by]`,
-   `@[extern]`, and reserved `HostHarness.*` forgery.
-3. Elaborates the immutable `HostHarness` anchored to `prevSpecExpr` (read from the active
-   `Vessel`!), checking `RatchetProposal` monotonicity, root anchoring, and realizability in
-   Lean's kernel, and constructing `HostHarness.nextGen : Box`.
-4. Audits all harness-added constants and checks transitive axioms of `HostHarness.proposal`
-   and `HostHarness.nextGen` via `Lean.collectAxioms`.
-5. ONLY after steps 1–4 succeed does it extract `HostHarness.nextGen` via `evalConstCheck`
-   and unbox it to `VerifiedGen α RootSpec`.
--/
-unsafe def verifyGenUnsafe {α : Type} {RootSpec : α → Prop} {Box : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
-    (genId : Nat) (prevSpecExpr : String) (prop : SourceProposal) :
-    IO (CheckResult (VerifiedGen α RootSpec)) := do
+/-- Immutable host harness for live evolution (`PrevSpec := v.active.specExpr`). -/
+def mkRatchetHarness {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type}
+    (domain : LiveDomain α RootSpec GenBox PropBox)
+    (prevSpecExpr : String) (prop : SourceProposal) : String :=
+  s!"
+namespace HostHarness
+open Theseus
+open Theseus.LiveGate
+open {domain.openNamespace}
+
+abbrev PrevSpec : {domain.implTypeExpr} → Prop := ({prevSpecExpr})
+abbrev NextSpec : {domain.implTypeExpr} → Prop := ({prop.specExpr})
+
+def proposal : RatchetProposal {domain.implTypeExpr} PrevSpec := \{
+  name            := {reprStr prop.name}
+  specName        := {reprStr prop.specName}
+  specExpr        := {reprStr prop.specExpr}
+  nextSpec        := NextSpec
+  impl            := Candidate.impl
+  strengthensPrev := Candidate.strengthens
+  realizes        := Candidate.impl_satisfies_next
+}
+
+def boxedProposal : {domain.propBoxExpr} := {domain.propBoxCtor} ⟨PrevSpec, proposal⟩
+end HostHarness
+"
+
+/-- Shared two-phase elaborator + auditor helper returning the verified post-harness `Environment`. -/
+private def checkCandidateAndHarness {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
+    (prevSpecExpr : String) (prop : SourceProposal)
+    (harnessSrc : String) (auditDecls : List Name) :
+    IO (CheckResult Environment) := do
   if let .error e := ← verifySpecClosedInBaseEnv live domain "rootSpec" domain.rootSpecExpr then
     return .rejected "spec_validate" e
   if let .error e := ← verifySpecClosedInBaseEnv live domain "prevSpec" prevSpecExpr then
@@ -230,73 +252,106 @@ unsafe def verifyGenUnsafe {α : Type} {RootSpec : α → Prop} {Box : Type}
     return .rejected "spec_validate" e
   let candSrc := prop.candidateSource domain.openNamespace
   let reserved := [`HostHarness.RootSpec, `HostHarness.PrevSpec, `HostHarness.NextSpec,
-                   `HostHarness.proposal, `HostHarness.nextGen]
+                   `HostHarness.proposal, `HostHarness.gen0, `HostHarness.boxedProposal]
   let (env1, msgs1) ← Lean.Elab.process candSrc live.baseEnv {} (some "candidate.lean")
   if msgs1.hasErrors then
     return .rejected "candidate_elab" (← formatErrors msgs1)
   match auditAddedConstants live.baseEnv env1 reserved (some `Candidate) "Candidate" with
   | .error e => return .rejected "candidate_audit" e
   | .ok () =>
-      let harnessSrc := mkRatchetHarness domain genId prevSpecExpr prop
       let (env2, msgs2) ← Lean.Elab.process harnessSrc env1 {} (some "harness.lean")
       if msgs2.hasErrors then
         return .rejected "harness_verify" (← formatErrors msgs2)
       match auditAddedConstants env1 env2 [] (some `HostHarness) "HostHarness" with
       | .error e => return .rejected "harness_audit" e
       | .ok () =>
-          match ← auditConstant env2 `HostHarness.proposal (requireSafeDef := true) with
-          | .error e => return .rejected "axiom_audit" e
-          | .ok propAxioms =>
-              match ← auditConstant env2 `HostHarness.nextGen (requireSafeDef := true) with
-              | .error e => return .rejected "axiom_audit" e
-              | .ok genAxioms =>
-                  let mut allAxioms := propAxioms
-                  for ax in genAxioms do
-                    if !allAxioms.contains ax then
-                      allAxioms := allAxioms.push ax
-                  match env2.evalConstCheck Box {} domain.boxTypeName `HostHarness.nextGen with
-                  | .error e => return .rejected "eval_const" e
-                  | .ok boxed => return .admitted (domain.unbox boxed) allAxioms
+          let mut allAxioms : Array Name := #[]
+          for d in auditDecls do
+            match ← auditConstant env2 d (requireSafeDef := true) with
+            | .error e => return .rejected "axiom_audit" e
+            | .ok axs =>
+                for ax in axs do
+                  if !allAxioms.contains ax then
+                    allAxioms := allAxioms.push ax
+          return .admitted env2 allAxioms
 
-@[implemented_by verifyGenUnsafe]
-opaque verifyGen {α : Type} {RootSpec : α → Prop} {Box : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
-    (genId : Nat) (prevSpecExpr : String) (prop : SourceProposal) :
+unsafe def verifyBootGenUnsafe {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox) (prop : SourceProposal) :
+    IO (CheckResult (VerifiedGen α RootSpec)) := do
+  let harnessSrc := mkBootHarness domain prop
+  match ← checkCandidateAndHarness live domain domain.rootSpecExpr prop harnessSrc
+      [`HostHarness.proposal, `HostHarness.gen0] with
+  | .rejected s r => return .rejected s r
+  | .admitted env2 axs =>
+      match env2.evalConstCheck GenBox {} domain.genBoxName `HostHarness.gen0 with
+      | .error e => return .rejected "eval_const" e
+      | .ok boxed => return .admitted (domain.unboxGen boxed) axs
+
+@[implemented_by verifyBootGenUnsafe]
+opaque verifyBootGen {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox) (prop : SourceProposal) :
     IO (CheckResult (VerifiedGen α RootSpec))
+
+/--
+Verify `prop` against `v.active.specExpr` in Lean's kernel, extract `CheckedProposal α` via
+`evalConstCheck`, and cast its phantom `PrevSpec` index to `v.active.spec` so `Core.Vessel.evolve`
+derives `nextSpec → RootSpec` by transitivity with `v.active.strengthensRoot`.
+-/
+unsafe def verifyProposalForUnsafe {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
+    (active : VerifiedGen α RootSpec) (prop : SourceProposal) :
+    IO (CheckResult (RatchetProposal α active.spec)) := do
+  let harnessSrc := mkRatchetHarness domain active.specExpr prop
+  match ← checkCandidateAndHarness live domain active.specExpr prop harnessSrc
+      [`HostHarness.proposal, `HostHarness.boxedProposal] with
+  | .rejected s r => return .rejected s r
+  | .admitted env2 axs =>
+      match env2.evalConstCheck PropBox {} domain.propBoxName `HostHarness.boxedProposal with
+      | .error e => return .rejected "eval_const" e
+      | .ok boxed =>
+          let checked := domain.unboxProp boxed
+          return .admitted (unsafeCast checked.prop) axs
+
+@[implemented_by verifyProposalForUnsafe]
+opaque verifyProposalFor {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
+    (active : VerifiedGen α RootSpec) (prop : SourceProposal) :
+    IO (CheckResult (RatchetProposal α active.spec))
 
 /--
 Boot a live `Vessel` at Generation 0 by verifying `gen0Prop` against `domain.rootSpecExpr`
 in Lean's kernel and installing the extracted `VerifiedGen` as permanent `gen0` and `active`.
 -/
-def bootLive {α : Type} {RootSpec : α → Prop} {Box : Type} {S : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
+def bootLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
     (gen0Prop : SourceProposal) (initState : S) :
     IO (Except String (Vessel α RootSpec S × Array Name)) := do
-  match ← verifyGen live domain 0 domain.rootSpecExpr gen0Prop with
+  match ← verifyBootGen live domain gen0Prop with
   | .rejected stage reason => return .error s!"Gen 0 boot rejected [{stage}]: {reason}"
   | .admitted g0 axs => return .ok (Vessel.boot g0 initState, axs)
 
 /--
 End-to-end live two-gate evolution on a running `Vessel`:
-1. Reads `prevSpecExpr := v.active.specExpr` directly from the active `Vessel` (never from caller!).
-2. Runs Lean's kernel (`verifyGen`) BEFORE booting/executing the candidate (`preBootGate`).
-3. Only if kernel verification and axiom audit succeed does it pass the extracted `VerifiedGen`
-   to `v.installChecked` (`shadowGate` + atomic commit pushing `v.active` to `v.history`).
+1. Reads `v.active.specExpr` directly from the active `Vessel` (never from caller).
+2. Runs Lean's kernel (`verifyProposalFor`) BEFORE invoking the candidate (`preBootGate`).
+3. Only if kernel verification and axiom audit succeed does it delegate directly to
+   `Core.Vessel.evolve v checkedProp shadowGate` (which derives `nextSpec → RootSpec` by
+   transitivity, runs `shadowGate`, and commits to `v.active` pushing `v.active` to `v.history`).
 -/
-def evolveLive {α : Type} {RootSpec : α → Prop} {Box : Type} {S : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
+def evolveLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
     (v : Vessel α RootSpec S)
     (prop : SourceProposal)
     (shadowGate : α → Except String Unit) :
     IO (Vessel α RootSpec S × LiveSwapOutcome) := do
-  match ← verifyGen live domain v.nextGenId v.active.specExpr prop with
+  match ← verifyProposalFor live domain v.active prop with
   | .rejected stage reason =>
       return ({ v with nextGenId := v.nextGenId + 1 }, .rejectedPreBoot stage reason)
-  | .admitted candGen axs =>
-      let (v', outcome) := v.installChecked candGen shadowGate
+  | .admitted checkedProp axs =>
+      let (v', outcome) := v.evolve checkedProp shadowGate
       match outcome with
-      | .committed gid      => return (v', .committed gid axs)
-      | .rejectedShadow msg => return (v', .rejectedShadow msg)
+      | .committed gid       => return (v', .committed gid axs)
+      | .rejectedShadow msg  => return (v', .rejectedShadow msg)
       | .rejectedPreBoot s r => return (v', .rejectedPreBoot s r)
 
 end Theseus.LiveGate

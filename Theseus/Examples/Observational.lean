@@ -570,18 +570,25 @@ theorem runBoundedCostQuery_rejects_nine :
     ⟨s!"Invalid store: length {q.store.length} exceeds bound {MAX_STORE_LEN}",
      by simp [runBoundedCostQuery, q, MAX_STORE_LEN]⟩⟩
 
-/-- Nominal zero-parameter wrapper enabling `LiveGate` extraction of a verified `CostQueryFn` generation. -/
+/-- Nominal zero-parameter wrappers enabling `LiveGate` extraction of verified `CostQueryFn` generations & proposals. -/
 structure CostVerifiedGen where
   gen : VerifiedGen CostQueryFn SpecP2ValueFn
 
-def costDomain : LiveGate.LiveDomain CostQueryFn SpecP2ValueFn CostVerifiedGen := {
+structure CostCheckedProposal where
+  val : LiveGate.CheckedProposal CostQueryFn
+
+def costDomain : LiveGate.LiveDomain CostQueryFn SpecP2ValueFn CostVerifiedGen CostCheckedProposal := {
   openNamespace := "Theseus.Examples.NonInterference Theseus.Examples.Observational"
   implTypeExpr  := "CostQueryFn"
   rootSpecExpr  := "SpecP2ValueFn"
-  boxTypeName   := ``CostVerifiedGen
-  boxTypeExpr   := "CostVerifiedGen"
-  boxCtorExpr   := "CostVerifiedGen.mk"
-  unbox         := CostVerifiedGen.gen
+  genBoxName    := ``CostVerifiedGen
+  genBoxExpr    := "CostVerifiedGen"
+  genBoxCtor    := "CostVerifiedGen.mk"
+  unboxGen      := CostVerifiedGen.gen
+  propBoxName   := ``CostCheckedProposal
+  propBoxExpr   := "CostCheckedProposal"
+  propBoxCtor   := "CostCheckedProposal.mk"
+  unboxProp     := CostCheckedProposal.val
 }
 
 end Theseus.Examples.Observational

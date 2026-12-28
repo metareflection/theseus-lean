@@ -179,7 +179,6 @@ theorem impl_eq (q : QueryInput) : impl.run q = ⟨publicMatches q, q.store.leng
       simp only [CostOutcome.mk.injEq]
       exact ⟨hs.1.trans hm, hs.2⟩
 
-theorem next_implies_root : ∀ f, SpecP2ValueFn f → SpecP2ValueFn f := fun _ h => h
 theorem strengthens : ∀ f, SpecP2ValueFn f → SpecP2ValueFn f := fun _ h => h
 theorem impl_satisfies_next : SpecP2ValueFn impl := by
   refine ⟨fun q _ => ?_, fun q1 q2 _ _ hstep => ?_⟩
@@ -195,8 +194,8 @@ def unpaddedP2CostBadProp : SourceProposal := {
   specExpr    := "SpecP2CostNIFn"
   implSource  := unpaddedImplSrc
   proofSource := unpaddedP2ValProp.proofSource.replace
-    "theorem next_implies_root : ∀ f, SpecP2ValueFn f → SpecP2ValueFn f := fun _ h => h\ntheorem strengthens : ∀ f, SpecP2ValueFn f → SpecP2ValueFn f := fun _ h => h"
-    "theorem next_implies_root : ∀ f, SpecP2CostNIFn f → SpecP2ValueFn f := specP2CostNI_implies_p2Value\ntheorem strengthens : ∀ f, SpecP2CostNIFn f → SpecP2ValueFn f := specP2CostNI_implies_p2Value"
+    "theorem strengthens : ∀ f, SpecP2ValueFn f → SpecP2ValueFn f := fun _ h => h"
+    "theorem strengthens : ∀ f, SpecP2CostNIFn f → SpecP2ValueFn f := specP2CostNI_implies_p2Value"
 }
 
 /-- Upgrade from `P2_Value` to `P2_CostNI` using `pad8RecImplSrc`. -/
@@ -206,7 +205,6 @@ def pad8P2Prop : SourceProposal := {
   specExpr   := "SpecP2CostNIFn"
   implSource := pad8RecImplSrc
   proofSource := mkPaddedRecProofCore 8 ++ "
-theorem next_implies_root : ∀ f, SpecP2CostNIFn f → SpecP2ValueFn f := specP2CostNI_implies_p2Value
 theorem strengthens : ∀ f, SpecP2CostNIFn f → SpecP2ValueFn f := specP2CostNI_implies_p2Value
 theorem impl_satisfies_next : SpecP2CostNIFn impl := by
   refine ⟨fun q hq => ?_, fun q1 q2 hq1 hq2 hstep => ?_⟩
@@ -228,7 +226,6 @@ def pad12P2Prop : SourceProposal := {
   specExpr   := "SpecP2CostNIFn"
   implSource := pad12RecImplSrc
   proofSource := mkPaddedRecProofCore 12 ++ "
-theorem next_implies_root : ∀ f, SpecP2CostNIFn f → SpecP2ValueFn f := specP2CostNI_implies_p2Value
 theorem strengthens : ∀ f, SpecP2CostNIFn f → SpecP2CostNIFn f := fun _ h => h
 theorem impl_satisfies_next : SpecP2CostNIFn impl := by
   refine ⟨fun q hq => ?_, fun q1 q2 hq1 hq2 hstep => ?_⟩
@@ -248,8 +245,6 @@ def pad8P3Prop : SourceProposal := {
   specExpr   := "SpecP3FixedCost8Fn"
   implSource := pad8RecImplSrc
   proofSource := mkPaddedRecProofCore 8 ++ "
-theorem next_implies_root : ∀ f, SpecP3FixedCost8Fn f → SpecP2ValueFn f :=
-  fun f h => specP2CostNI_implies_p2Value f (specP3_implies_p2CostNI f h)
 theorem strengthens : ∀ f, SpecP3FixedCost8Fn f → SpecP2CostNIFn f := specP3_implies_p2CostNI
 theorem impl_satisfies_next : SpecP3FixedCost8Fn impl := by
   refine ⟨fun q hq => ?_, fun q1 q2 hq1 hq2 hstep => ?_⟩
@@ -265,8 +260,6 @@ def pad12P3BadProp : SourceProposal := {
   specExpr   := "SpecP3FixedCost8Fn"
   implSource := pad12RecImplSrc
   proofSource := mkPaddedRecProofCore 12 ++ "
-theorem next_implies_root : ∀ f, SpecP3FixedCost8Fn f → SpecP2ValueFn f :=
-  fun f h => specP2CostNI_implies_p2Value f (specP3_implies_p2CostNI f h)
 theorem strengthens : ∀ f, SpecP3FixedCost8Fn f → SpecP3FixedCost8Fn f := fun _ h => h
 theorem impl_satisfies_next : SpecP2CostNIFn impl := by
   refine ⟨fun q hq => ?_, fun q1 q2 hq1 hq2 hstep => ?_⟩
@@ -314,8 +307,6 @@ theorem impl_eq {q : QueryInput} (hq : ValidBounded q) :
     rw [hs.1, List.nil_append]; exact hm
   exact ⟨hout, by omega⟩
 
-theorem next_implies_root : ∀ f, SpecP3FixedCost8Fn f → SpecP2ValueFn f :=
-  fun f h => specP2CostNI_implies_p2Value f (specP3_implies_p2CostNI f h)
 theorem strengthens : ∀ f, SpecP3FixedCost8Fn f → SpecP3FixedCost8Fn f := fun _ h => h
 theorem impl_satisfies_next : SpecP3FixedCost8Fn impl := by
   refine ⟨fun q hq => ?_, fun q1 q2 hq1 hq2 hstep => ?_⟩

@@ -477,37 +477,34 @@ def gen0Greedy : VerifiedGen AllocatorFn SpecP0 := {
   realizes        := specP1_implies_p0 greedyFn greedy_satisfies_p1
 }
 
-def propEqualShareP0 : RatchetProposal AllocatorFn SpecP0 SpecP0 := {
+def propEqualShareP0 : RatchetProposal AllocatorFn SpecP0 := {
   name            := "alloc-equal-share"
   specName        := "P0:root"
   specExpr        := "SpecP0"
   nextSpec        := SpecP0
   impl            := equalShareFn
   strengthensPrev := fun _ h => h
-  strengthensRoot := fun _ h => h
   realizes        := equalShare_satisfies_p0
 }
 
-def propWaterFillP1 : RatchetProposal AllocatorFn SpecP0 SpecP0 := {
+def propWaterFillP1 : RatchetProposal AllocatorFn SpecP0 := {
   name            := "alloc-water-fill"
   specName        := "P1:work-conserving"
   specExpr        := "SpecP1"
   nextSpec        := SpecP1
   impl            := waterFillFn
   strengthensPrev := specP1_implies_p0
-  strengthensRoot := specP1_implies_p0
   realizes        := waterFill_satisfies_p1
 }
 
 /-- Byte-identical implementation (`waterFillFn`) tightening ONLY the future contract `P1 -> P2`! -/
-def propWaterFillP2 : RatchetProposal AllocatorFn SpecP0 SpecP1 := {
+def propWaterFillP2 : RatchetProposal AllocatorFn SpecP1 := {
   name            := "alloc-water-fill"
   specName        := "P2:work-conserving+maxmin-ef1"
   specExpr        := "SpecP2"
   nextSpec        := SpecP2
   impl            := waterFillFn
   strengthensPrev := specP2_implies_p1
-  strengthensRoot := specP2_implies_p0
   realizes        := waterFill_satisfies_p2
 }
 
@@ -515,18 +512,25 @@ def propWaterFillP2 : RatchetProposal AllocatorFn SpecP0 SpecP1 := {
 theorem no_p1_strengthens_p2 : ¬ (∀ f, SpecP1 f → SpecP2 f) :=
   fun h => greedy_fails_p2 (h greedyFn greedy_satisfies_p1)
 
-/-- Nominal zero-parameter wrapper enabling `LiveGate` extraction of a verified `AllocatorFn` generation. -/
+/-- Nominal zero-parameter wrappers enabling `LiveGate` extraction of verified `AllocatorFn` generations & proposals. -/
 structure AllocVerifiedGen where
   gen : VerifiedGen AllocatorFn SpecP0
 
-def allocDomain : LiveGate.LiveDomain AllocatorFn SpecP0 AllocVerifiedGen := {
+structure AllocCheckedProposal where
+  val : LiveGate.CheckedProposal AllocatorFn
+
+def allocDomain : LiveGate.LiveDomain AllocatorFn SpecP0 AllocVerifiedGen AllocCheckedProposal := {
   openNamespace := "Theseus.Examples.Allocator"
   implTypeExpr  := "AllocatorFn"
   rootSpecExpr  := "SpecP0"
-  boxTypeName   := ``AllocVerifiedGen
-  boxTypeExpr   := "AllocVerifiedGen"
-  boxCtorExpr   := "AllocVerifiedGen.mk"
-  unbox         := AllocVerifiedGen.gen
+  genBoxName    := ``AllocVerifiedGen
+  genBoxExpr    := "AllocVerifiedGen"
+  genBoxCtor    := "AllocVerifiedGen.mk"
+  unboxGen      := AllocVerifiedGen.gen
+  propBoxName   := ``AllocCheckedProposal
+  propBoxExpr   := "AllocCheckedProposal"
+  propBoxCtor   := "AllocCheckedProposal.mk"
+  unboxProp     := AllocCheckedProposal.val
 }
 
 end Theseus.Examples.Allocator

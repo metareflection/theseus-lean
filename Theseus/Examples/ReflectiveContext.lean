@@ -14,27 +14,27 @@ open Theseus.Examples.Observational
 /--
 A candidate proposal submitted dynamically to a running `Vessel` without knowing
 `v.active.spec` in advance. The host checks monotone strengthening against `v.active.spec`
-before delegating to `Core.Vessel.evolve`.
+before delegating to `Core.Vessel.evolve` (which derives `nextSpec → RootSpec` by transitivity).
 -/
-structure DynamicProposal (α : Type u) (RootSpec : α → Prop) where
-  name            : String
-  specName        : String
-  specExpr        : String
-  nextSpec        : α → Prop
-  impl            : α
-  strengthensRoot : ∀ x, nextSpec x → RootSpec x
-  realizes        : nextSpec impl
+structure DynamicProposal (α : Type u) where
+  name     : String
+  specName : String
+  specExpr : String
+  nextSpec : α → Prop
+  impl     : α
+  realizes : nextSpec impl
 
 open Classical in
 /--
 Host admission directly on `Core.Vessel`:
 1. Checks whether `prop.nextSpec` strengthens `v.active.spec` (`preBootGate`).
-2. If so, builds a `RatchetProposal α RootSpec v.active.spec` and delegates to `v.evolve`.
+2. If so, builds a `RatchetProposal α v.active.spec` and delegates to `v.evolve`
+   (which derives `nextSpec → RootSpec` by transitivity with `v.active.strengthensRoot`).
 3. Otherwise rejects before booting, leaving `v.active` and `v.sessionState` unchanged.
 -/
 noncomputable def tryEvolve {α : Type u} {RootSpec : α → Prop} {S : Type v}
     (v : Vessel α RootSpec S)
-    (prop : DynamicProposal α RootSpec)
+    (prop : DynamicProposal α)
     (shadowGate : α → Except String Unit) : Vessel α RootSpec S × SwapOutcome :=
   if h : ∀ x, prop.nextSpec x → v.active.spec x then
     v.evolve {
@@ -44,7 +44,6 @@ noncomputable def tryEvolve {α : Type u} {RootSpec : α → Prop} {S : Type v}
       nextSpec        := prop.nextSpec
       impl            := prop.impl
       strengthensPrev := h
-      strengthensRoot := prop.strengthensRoot
       realizes        := prop.realizes
     } shadowGate
   else
@@ -52,7 +51,7 @@ noncomputable def tryEvolve {α : Type u} {RootSpec : α → Prop} {S : Type v}
      .rejectedPreBoot "strengthens" "proposed spec does not strengthen active spec")
 
 theorem tryEvolve_monotone {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Vessel α RootSpec S) (prop : DynamicProposal α RootSpec)
+    (v : Vessel α RootSpec S) (prop : DynamicProposal α)
     (shadowGate : α → Except String Unit) :
     ∀ x, (tryEvolve v prop shadowGate).1.active.spec x → v.active.spec x := by
   unfold tryEvolve
@@ -62,12 +61,12 @@ theorem tryEvolve_monotone {α : Type u} {RootSpec : α → Prop} {S : Type v}
 
 theorem tryEvolve_preserves_anchor {α : Type u} {RootSpec Anchor : α → Prop} {S : Type v}
     {v : Vessel α RootSpec S} (hanc : ∀ x, v.active.spec x → Anchor x)
-    (prop : DynamicProposal α RootSpec) (shadowGate : α → Except String Unit) :
+    (prop : DynamicProposal α) (shadowGate : α → Except String Unit) :
     ∀ x, (tryEvolve v prop shadowGate).1.active.spec x → Anchor x :=
   fun x hx => hanc x (tryEvolve_monotone v prop shadowGate x hx)
 
 theorem tryEvolve_preserves_session {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Vessel α RootSpec S) (prop : DynamicProposal α RootSpec)
+    (v : Vessel α RootSpec S) (prop : DynamicProposal α)
     (shadowGate : α → Except String Unit) :
     (tryEvolve v prop shadowGate).1.sessionState = v.sessionState := by
   unfold tryEvolve
@@ -76,7 +75,7 @@ theorem tryEvolve_preserves_session {α : Type u} {RootSpec : α → Prop} {S : 
   · rfl
 
 theorem tryEvolve_commits_when {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Vessel α RootSpec S) (prop : DynamicProposal α RootSpec)
+    (v : Vessel α RootSpec S) (prop : DynamicProposal α)
     (shadowGate : α → Except String Unit)
     (hstr : ∀ x, prop.nextSpec x → v.active.spec x)
     (hok : shadowGate prop.impl = .ok ()) :
@@ -85,11 +84,11 @@ theorem tryEvolve_commits_when {α : Type u} {RootSpec : α → Prop} {S : Type 
     (tryEvolve v prop shadowGate).2 = .committed v.nextGenId := by
   unfold tryEvolve
   split
-  · simp [Vessel.evolve, Vessel.installChecked, hok]
+  · simp [Vessel.evolve, hok]
   · contradiction
 
 theorem tryEvolve_rejects_when {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Vessel α RootSpec S) (prop : DynamicProposal α RootSpec)
+    (v : Vessel α RootSpec S) (prop : DynamicProposal α)
     (shadowGate : α → Except String Unit)
     (hno : ¬ (∀ x, prop.nextSpec x → v.active.spec x)) :
     (tryEvolve v prop shadowGate).1.active = v.active ∧
@@ -113,7 +112,7 @@ def FnSpecImpliesObsNI (Anchor : CostQueryFn → Prop) (obsEq : ObsEq) : Prop :=
 
 abbrev VesselTrigger (S : Type) :=
   Vessel CostQueryFn SpecP2ValueFn S → QueryInput → CostOutcome →
-    Option (DynamicProposal CostQueryFn SpecP2ValueFn)
+    Option (DynamicProposal CostQueryFn)
 
 /-- Execute a query trace directly on a `Core.Vessel`, letting `trigger` inspect the full
     vessel state and propose dynamic replacements checked via `tryEvolve`. -/
@@ -217,11 +216,11 @@ theorem vessel_p3_cost_immune {S : Type}
 -- =========================================================================
 
 /-- Interactions an observing context can perform on a running `Vessel`. -/
-inductive ContextStep (α : Type) (RootSpec : α → Prop) where
+inductive ContextStep (α : Type) where
   | query (q : QueryInput) (hq : ValidBounded q)
-  | propose (prop : DynamicProposal α RootSpec)
+  | propose (prop : DynamicProposal α)
 
-abbrev ReflectiveContext := List (ContextStep CostQueryFn SpecP2ValueFn)
+abbrev ReflectiveContext := List (ContextStep CostQueryFn)
 
 /-- Context class restricted to queries only (cannot propose self-modifications). -/
 def QueryOnlyContext (ctx : ReflectiveContext) : Prop :=
@@ -327,11 +326,11 @@ theorem same_active_contextually_equiv {S : Type}
             | error e =>
                 have ha1 : (tryEvolve v1 prop sg).1.active = v1.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, Vessel.installChecked, hsg]
+                  · simp [Vessel.evolve, hsg]
                   · contradiction
                 have ha2 : (tryEvolve v2 prop sg).1.active = v2.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, Vessel.installChecked, hsg]
+                  · simp [Vessel.evolve, hsg]
                   · contradiction
                 exact ih ⟨by rw [ha1, ha2, himpl], by rw [ha1, ha2, hspec]⟩
             | ok _ =>
@@ -358,49 +357,45 @@ def genUnpadded : VerifiedGen CostQueryFn SpecP2ValueFn := {
   realizes        := ⟨value_p2_fails_cost_ni.1, value_p2_fails_cost_ni.2.1⟩
 }
 
-def propPad8P2 : RatchetProposal CostQueryFn SpecP2ValueFn SpecP2ValueFn := {
+def propPad8P2 : RatchetProposal CostQueryFn SpecP2ValueFn := {
   name            := "cost-pad8-rec-p2"
   specName        := "P2_CostNI"
   specExpr        := "SpecP2CostNIFn"
   nextSpec        := SpecP2CostNIFn
   impl            := pad8RecFn
   strengthensPrev := specP2CostNI_implies_p2Value
-  strengthensRoot := specP2CostNI_implies_p2Value
   realizes        := pad8Rec_satisfies_p2_cost_ni
 }
 
 /-- Spec-only tightening: byte-identical `pad8RecFn`, strictly stronger contract `P3_FixedCost8`. -/
-def propPad8P3 : RatchetProposal CostQueryFn SpecP2ValueFn SpecP2CostNIFn := {
+def propPad8P3 : RatchetProposal CostQueryFn SpecP2CostNIFn := {
   name            := "cost-pad8-rec-p3"
   specName        := "P3_FixedCost8"
   specExpr        := "SpecP3FixedCost8Fn"
   nextSpec        := SpecP3FixedCost8Fn
   impl            := pad8RecFn
   strengthensPrev := specP3_implies_p2CostNI
-  strengthensRoot := fun f h => specP2CostNI_implies_p2Value f (specP3_implies_p2CostNI f h)
   realizes        := pad8Rec_satisfies_p3
 }
 
 /-- Implementation-only refactor under `P3_FixedCost8`: tail-recursive `pad8AccumFn`. -/
-def propPad8AccumP3 : RatchetProposal CostQueryFn SpecP2ValueFn SpecP3FixedCost8Fn := {
+def propPad8AccumP3 : RatchetProposal CostQueryFn SpecP3FixedCost8Fn := {
   name            := "cost-pad8-accum-p3"
   specName        := "P3_FixedCost8"
   specExpr        := "SpecP3FixedCost8Fn"
   nextSpec        := SpecP3FixedCost8Fn
   impl            := pad8AccumFn
   strengthensPrev := fun _ h => h
-  strengthensRoot := fun f h => specP2CostNI_implies_p2Value f (specP3_implies_p2CostNI f h)
   realizes        := pad8Accum_satisfies_p3
 }
 
-def dynPad12P2 : DynamicProposal CostQueryFn SpecP2ValueFn := {
-  name            := "cost-pad12-rec-p2"
-  specName        := "P2_CostNI"
-  specExpr        := "SpecP2CostNIFn"
-  nextSpec        := SpecP2CostNIFn
-  impl            := pad12RecFn
-  strengthensRoot := specP2CostNI_implies_p2Value
-  realizes        := pad12Rec_satisfies_p2_cost_ni
+def dynPad12P2 : DynamicProposal CostQueryFn := {
+  name     := "cost-pad12-rec-p2"
+  specName := "P2_CostNI"
+  specExpr := "SpecP2CostNIFn"
+  nextSpec := SpecP2CostNIFn
+  impl     := pad12RecFn
+  realizes := pad12Rec_satisfies_p2_cost_ni
 }
 
 def vesselGen0        : Vessel CostQueryFn SpecP2ValueFn Unit := Vessel.boot genUnpadded ()
@@ -520,7 +515,7 @@ theorem visible_admission_separates_specs_preserves_impl_refactor :
     (tryEvolve vesselP2Pad8 dynPad12P2 costShadowGate).2 = .committed vesselP2Pad8.nextGenId ∧
     (tryEvolve vesselP3Pad8 dynPad12P2 costShadowGate).2 =
       .rejectedPreBoot "strengthens" "proposed spec does not strengthen active spec" ∧
-    (∀ prop : DynamicProposal CostQueryFn SpecP2ValueFn,
+    (∀ prop : DynamicProposal CostQueryFn,
       isCommitted (tryEvolve vesselP3Pad8 prop costShadowGate).2 =
       isCommitted (tryEvolve vesselP3Pad8Accum prop costShadowGate).2) := by
   refine ⟨?_, ?_, ?_⟩
@@ -536,11 +531,11 @@ theorem visible_admission_separates_specs_preserves_impl_refactor :
       | error e =>
           have o1 : (tryEvolve vesselP3Pad8 prop costShadowGate).2 = .rejectedShadow e := by
             unfold tryEvolve; split
-            · simp [Vessel.evolve, Vessel.installChecked, hsg]
+            · simp [Vessel.evolve, hsg]
             · contradiction
           have o2 : (tryEvolve vesselP3Pad8Accum prop costShadowGate).2 = .rejectedShadow e := by
             unfold tryEvolve; split
-            · simp [Vessel.evolve, Vessel.installChecked, hsg]
+            · simp [Vessel.evolve, hsg]
             · contradiction
           rw [o1, o2]
       | ok _ =>
@@ -601,7 +596,7 @@ A short context is either:
 inductive ShortContext : ReflectiveContext → Prop where
   | query (q : QueryInput) (hq : ValidBounded q) :
       ShortContext [.query q hq]
-  | proposeQuery (prop : DynamicProposal CostQueryFn SpecP2ValueFn)
+  | proposeQuery (prop : DynamicProposal CostQueryFn)
       (htwo : AtMostTwoSpec prop.nextSpec) (q : QueryInput) (hq : ValidBounded q) :
       ShortContext [.propose prop, .query q hq]
 
@@ -641,11 +636,11 @@ theorem ext_eq_specs_contextually_equiv {S : Type} {obsEq : ObsEq} (heq : ObsEqu
             | error e =>
                 have ha1 : (tryEvolve v1 prop sg).1.active = v1.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, Vessel.installChecked, hsg]
+                  · simp [Vessel.evolve, hsg]
                   · contradiction
                 have ha2 : (tryEvolve v2 prop sg).1.active = v2.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, Vessel.installChecked, hsg]
+                  · simp [Vessel.evolve, hsg]
                   · contradiction
                 exact ih (fun q hq => by rw [ha1, ha2]; exact himpl q hq)
                          (fun f => by rw [ha1, ha2]; exact hspec f)
@@ -666,7 +661,7 @@ private theorem tryEvolve_preserves_obs_class {S : Type} {obsEq : ObsEq}
     {v : Vessel CostQueryFn SpecP2ValueFn S}
     (hcur : ImplObsEquiv obsEq v.active.impl f0)
     (hall : ∀ f, v.active.spec f → sg f = .ok () → ImplObsEquiv obsEq f f0)
-    (prop : DynamicProposal CostQueryFn SpecP2ValueFn) :
+    (prop : DynamicProposal CostQueryFn) :
     ImplObsEquiv obsEq (tryEvolve v prop sg).1.active.impl f0 ∧
     (∀ f, (tryEvolve v prop sg).1.active.spec f → sg f = .ok () → ImplObsEquiv obsEq f f0) := by
   refine ⟨?_, fun f hf hsg => hall f (tryEvolve_monotone v prop sg f hf) hsg⟩
@@ -675,7 +670,7 @@ private theorem tryEvolve_preserves_obs_class {S : Type} {obsEq : ObsEq}
     | error _ =>
         have ha : (tryEvolve v prop sg).1.active = v.active := by
           unfold tryEvolve; split
-          · simp [Vessel.evolve, Vessel.installChecked, hsg]
+          · simp [Vessel.evolve, hsg]
           · contradiction
         intro q hq; rw [ha]; exact hcur q hq
     | ok _ =>
@@ -734,17 +729,13 @@ private theorem separate_by_one_proposal {S : Type} {obsEq : ObsEq} (heq : ObsEq
     (hdiffA : ¬ obsEq (h.run q) (vA.active.impl.run q)) : False := by
   by_cases hhA : vA.active.spec h
   · -- Construct the 2-element spec `{h, g}`: admitted by `vA`, rejected by `vB` (via `g`).
-    let prop : DynamicProposal CostQueryFn SpecP2ValueFn := {
-      name            := "sep-hg"
-      specName        := "{h,g}"
-      specExpr        := "SpecP2ValueFn"
-      nextSpec        := fun x => x = h ∨ x = g
-      impl            := h
-      strengthensRoot := fun x hx => by
-        rcases hx with hx | hx
-        · rw [hx]; exact vA.active.strengthensRoot h hhA
-        · rw [hx]; exact vA.active.strengthensRoot g hgA
-      realizes        := Or.inl rfl
+    let prop : DynamicProposal CostQueryFn := {
+      name     := "sep-hg"
+      specName := "{h,g}"
+      specExpr := "SpecP2ValueFn"
+      nextSpec := fun x => x = h ∨ x = g
+      impl     := h
+      realizes := Or.inl rfl
     }
     have hstrA : ∀ x, prop.nextSpec x → vA.active.spec x := by
       intro x hx
@@ -764,14 +755,13 @@ private theorem separate_by_one_proposal {S : Type} {obsEq : ObsEq} (heq : ObsEq
         exact hdiffA (heq.trans _ _ _ h1 (heq.symm _ _ (himpl q hq)))
   · -- `h` is admitted by `vB` but not `vA`: the singleton spec `{h}` separates them.
     have hhB : vB.active.spec h := hh.resolve_left hhA
-    let prop : DynamicProposal CostQueryFn SpecP2ValueFn := {
-      name            := "sep-h"
-      specName        := "{h}"
-      specExpr        := "SpecP2ValueFn"
-      nextSpec        := fun x => x = h
-      impl            := h
-      strengthensRoot := fun x hx => by rw [hx]; exact vB.active.strengthensRoot h hhB
-      realizes        := rfl
+    let prop : DynamicProposal CostQueryFn := {
+      name     := "sep-h"
+      specName := "{h}"
+      specExpr := "SpecP2ValueFn"
+      nextSpec := fun x => x = h
+      impl     := h
+      realizes := rfl
     }
     have hnoA : ¬ (∀ x, prop.nextSpec x → vA.active.spec x) :=
       fun hA => hhA (hA h rfl)
