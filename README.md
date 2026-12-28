@@ -2,7 +2,7 @@
 
 A verified microkernel for reasonable reflection in Lean 4 — live self-modification with monotonically strengthening, kernel-checked specifications.
 
-For the conceptual progression behind the three case studies, start with [STORY.md](STORY.md).
+For the conceptual core behind the development, see [ESSENCE.md](ESSENCE.md); for the step-by-step walkthrough of the three case studies, see [STORY.md](STORY.md).
 
 ## Provenance
 

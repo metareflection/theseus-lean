@@ -7,7 +7,7 @@ Conventional verification checks a program against a fixed contract: *does this 
 A reflective system carries two distinct pieces of state:
 
 1. **Its active implementation**, which determines **present behavior**.
-2. **Its active specification**, which determines **possible futures** — the set of replacements the host is willing to admit next.
+2. **Its active specification**, which determines **possible futures** — more precisely, the *admissible* futures the proof gate will allow (while evolution strategies and empirical shadow gates further narrow which of those are *reachable*).
 
 When a running system can evolve both, two changes decouple that are usually conflated:
 
@@ -33,7 +33,7 @@ The two transitions enforce four laws:
 3. **Shadow isolation:** empirical probes (`shadowGate`) test candidates without mutating `v.sessionState`.
 4. **Unbrickable rollback:** `v.rollback` restores the previous verified generation — both its code and its specification contract — preserving `RootSpec` and `v.sessionState`.
 
-At runtime (`Theseus/LiveGate.lean`), the active `Vessel` supplies its current contract expression to Lean's kernel as `PrevSpec`. Lean checks the candidate and `RatchetProposal` before any candidate code runs; only a kernel-verified, axiom-audited, shadow-tested generation is installed as `v.active` to serve subsequent queries and constrain future swaps.
+At runtime (`Theseus/LiveGate.lean`), the active `Vessel` supplies its current contract expression to Lean's kernel as `PrevSpec`. Lean checks the candidate and `RatchetProposal` before the candidate implementation is invoked (noting, as in `README.md`, that elaboration itself executes in-process); only a kernel-verified, axiom-audited, shadow-tested generation is installed as `v.active` to serve subsequent queries and constrain future swaps.
 
 ---
 
@@ -47,7 +47,7 @@ Suppose version A (`denyAll`, returning `[]`) is proved non-interfering, and ver
 - **Veto-gate paradox (`secret_gate_insufficient`):** even if every policy *and* the reflection trigger are proved non-interfering, an admission gate that merely defers upgrades while a secret is present still leaks. Two executions start on A, end on B, and receive identical public input on step 2 after the secret has vanished — yet return `[10]` vs. `[]` because one upgraded earlier than the other. The system remembered the secret in the timing of its own evolution.
 - **Meta-trigger leak (`meta_trigger_leak`):** even when every first-order evolution strategy is proved non-interfering, a second-order strategy that chooses *which* verified strategy to install based on a secret leaks on step 3.
 
-Verifying every program a system may become does not suffice to verify the process of becoming. The active program is itself state, so trace non-interference requires non-interference across computation, evolution strategy, meta-strategy, and admission gate (`reflective_trace_ni`, `open_reflective_trace_ni`).
+Verifying every program a system may become does not suffice to verify the process of becoming. The active program is itself state. One sufficient discipline is to establish non-interference across computation, evolution strategy, meta-strategy, and admission gate (`reflective_trace_ni`, `open_reflective_trace_ni`).
 
 ---
 
@@ -83,6 +83,13 @@ On the live vessel (`Theseus/Examples/ObservationalLive.lean`), this yields a co
 
 ---
 
-## The single takeaway
+## Full circle: when the specification itself becomes observable
 
-In a reflective system, **implementations determine present behavior, while specifications determine possible futures**. Verifying each version alone cannot secure the transitions between versions while behavioral latitude remains; ratcheting to an observationally tight specification closes the evolution channel without freezing the code — until a richer observer opens a new axis of latitude and requires ratcheting again.
+Consider two vessels running byte-identical `pad8Rec`, one under `P2_CostNI` and the other under `P3_FixedCost8`:
+
+- An observer limited to issuing queries cannot distinguish them, even when observing `cost`.
+- An observer who can propose `pad12` distinguishes them immediately: one admits the proposal and the other rejects it.
+
+**The specification itself becomes observable through reflection.** Even the boundary between present behavior and possible futures is relative to what interactions an observer is allowed to perform.
+
+In a reflective system, **implementations determine present behavior, while specifications determine possible futures**. Verifying each version alone cannot secure the transitions between versions while behavioral latitude remains; ratcheting to an observationally tight specification closes the evolution channel without freezing the code — until a richer observer opens a new axis of latitude, or observes what the system might become.
