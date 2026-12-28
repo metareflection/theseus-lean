@@ -96,4 +96,9 @@ Consider two `Vessel`s running byte-identical `pad8Rec`, one under `P2_CostNI` a
 
 By contrast, refactoring `pad8Rec → pad8Accum` under maximal `P3_FixedCost8` remains indistinguishable even to proposal-capable `ObsCostEq` contexts (`p3_impl_refactor_fully_contextually_equiv`), and calling `Vessel.rollback` returns the vessel to the `P2_CostNI` contextual class (`rollback_restores_p2_contextual_class`).
 
+In the semantic admission model (`tryEvolve` with unrestricted `DynamicProposal`s, a fixed `shadowGate`, and rollback-free contexts), this generalizes to a tight completeness theorem:
+
+- **Exact characterization (`contextual_equiv_characterization`):** two vessels are contextually equivalent across all finite contexts if and only if their current implementations agree observationally and either their active specifications are extensionally equal or neither vessel can install an observably different implementation.
+- **Bound of 2 (`contextual_equiv_iff_short_context`, `short_context_bound_is_tight`):** if any finite reflective context can distinguish two vessels, a single query — optionally preceded by a single proposal — suffices. The `pad12` witness attains this bound: two interactions are sometimes necessary and always sufficient.
+
 **The specification itself becomes observable through reflection.** Even the boundary between present behavior and possible futures is relative to what interactions an observer is allowed to perform.

@@ -76,7 +76,10 @@ private def theoremsToAudit : List Name := [
   ``Theseus.Examples.ReflectiveContext.proposal_context_distinguishes_spec_even_hidden,
   ``Theseus.Examples.ReflectiveContext.p3_impl_refactor_fully_contextually_equiv,
   ``Theseus.Examples.ReflectiveContext.rollback_restores_p2_contextual_class,
-  ``Theseus.Examples.ReflectiveContext.visible_admission_separates_specs_preserves_impl_refactor
+  ``Theseus.Examples.ReflectiveContext.visible_admission_separates_specs_preserves_impl_refactor,
+  ``Theseus.Examples.ReflectiveContext.contextual_equiv_characterization,
+  ``Theseus.Examples.ReflectiveContext.contextual_equiv_iff_short_context,
+  ``Theseus.Examples.ReflectiveContext.short_context_bound_is_tight
 ]
 
 run_cmd do

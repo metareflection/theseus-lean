@@ -551,4 +551,322 @@ theorem visible_admission_separates_specs_preserves_impl_refactor :
       have o2 := (tryEvolve_rejects_when vesselP3Pad8Accum prop costShadowGate hstr).2
       rw [o1, o2]
 
+-- =========================================================================
+-- 5. Exact Characterization & Short-Context Completeness (Bound of 2)
+-- =========================================================================
+-- Scope: characterizes the semantic admission model (`tryEvolve` with
+-- unrestricted `DynamicProposal`s, a fixed `shadowGate`, and rollback-free
+-- finite contexts with hidden admission decisions). Does not automatically
+-- transfer to syntax-restricted `LiveGate` source expressions.
+
+/-- An observational equivalence relation (reflexive, symmetric, transitive). -/
+structure ObsEquivalence (obsEq : ObsEq) : Prop where
+  refl  : ∀ a, obsEq a a
+  symm  : ∀ a b, obsEq a b → obsEq b a
+  trans : ∀ a b c, obsEq a b → obsEq b c → obsEq a c
+
+theorem obsValue_equivalence : ObsEquivalence ObsValueEq :=
+  ⟨fun _ => rfl, fun _ _ h => h.symm, obsValue_transitive⟩
+
+theorem obsCost_equivalence : ObsEquivalence ObsCostEq :=
+  ⟨fun _ => ⟨rfl, rfl⟩, fun _ _ h => ⟨h.1.symm, h.2.symm⟩, obsCost_transitive⟩
+
+/-- Present-behavior agreement on all bounded queries modulo `obsEq`. -/
+def ImplObsEquiv (obsEq : ObsEq) (f1 f2 : CostQueryFn) : Prop :=
+  ∀ q, ValidBounded q → obsEq (f1.run q) (f2.run q)
+
+/-- Extensional equality of two vessels' active specifications. -/
+def ActiveSpecExtEq {S : Type} (v1 v2 : Vessel CostQueryFn SpecP2ValueFn S) : Prop :=
+  ∀ f, v1.active.spec f ↔ v2.active.spec f
+
+/-- Neither vessel admits any shadow-passing implementation observably distinct from `v1.active.impl`. -/
+def NeitherCanChangeObs {S : Type} (obsEq : ObsEq) (sg : CostQueryFn → Except String Unit)
+    (v1 v2 : Vessel CostQueryFn SpecP2ValueFn S) : Prop :=
+  ∀ f, (v1.active.spec f ∨ v2.active.spec f) → sg f = .ok () →
+    ImplObsEquiv obsEq f v1.active.impl
+
+/-- A short context is either 1 query `[.query q hq]` or 1 proposal + 1 query `[.propose prop, .query q hq]`. -/
+inductive ShortContext : ReflectiveContext → Prop where
+  | query (q : QueryInput) (hq : ValidBounded q) :
+      ShortContext [.query q hq]
+  | proposeQuery (prop : DynamicProposal CostQueryFn SpecP2ValueFn) (q : QueryInput) (hq : ValidBounded q) :
+      ShortContext [.propose prop, .query q hq]
+
+/-- Sufficiency (Branch 1): agreeing implementations + extensionally equal active specs
+    imply contextual equivalence across all finite contexts. -/
+theorem ext_eq_specs_contextually_equiv {S : Type} {obsEq : ObsEq} (heq : ObsEquivalence obsEq)
+    (sg : CostQueryFn → Except String Unit)
+    {v1 v2 : Vessel CostQueryFn SpecP2ValueFn S}
+    (himpl : ImplObsEquiv obsEq v1.active.impl v2.active.impl)
+    (hspec : ActiveSpecExtEq v1 v2) :
+    ContextuallyEquiv obsEq AllContexts sg v1 v2 := by
+  intro ctx hctx
+  clear hctx
+  induction ctx generalizing v1 v2 with
+  | nil => exact TraceObsEq.nil
+  | cons s rest ih =>
+      cases s with
+      | query q hq =>
+          simp only [runContextHidden]
+          exact TraceObsEq.cons (himpl q hq) (ih himpl hspec)
+      | propose prop =>
+          simp only [runContextHidden]
+          by_cases hstr : ∀ x, prop.nextSpec x → v1.active.spec x
+          · have hstr2 : ∀ x, prop.nextSpec x → v2.active.spec x :=
+              fun x hx => (hspec x).mp (hstr x hx)
+            cases hsg : sg prop.impl with
+            | error e =>
+                have ha1 : (tryEvolve v1 prop sg).1.active = v1.active := by
+                  unfold tryEvolve; split
+                  · simp [Vessel.evolve, Vessel.installChecked, hsg]
+                  · contradiction
+                have ha2 : (tryEvolve v2 prop sg).1.active = v2.active := by
+                  unfold tryEvolve; split
+                  · simp [Vessel.evolve, Vessel.installChecked, hsg]
+                  · contradiction
+                exact ih (fun q hq => by rw [ha1, ha2]; exact himpl q hq)
+                         (fun f => by rw [ha1, ha2]; exact hspec f)
+            | ok _ =>
+                rcases tryEvolve_commits_when v1 prop sg hstr hsg with ⟨hi1, hs1, _⟩
+                rcases tryEvolve_commits_when v2 prop sg hstr2 hsg with ⟨hi2, hs2, _⟩
+                exact ih (fun q _ => by rw [hi1, hi2]; exact heq.refl _)
+                         (fun f => by rw [hs1, hs2])
+          · have hno2 : ¬ (∀ x, prop.nextSpec x → v2.active.spec x) :=
+              fun h2 => hstr fun x hx => (hspec x).mpr (h2 x hx)
+            have ha1 := (tryEvolve_rejects_when v1 prop sg hstr).1
+            have ha2 := (tryEvolve_rejects_when v2 prop sg hno2).1
+            exact ih (fun q hq => by rw [ha1, ha2]; exact himpl q hq)
+                     (fun f => by rw [ha1, ha2]; exact hspec f)
+
+private theorem tryEvolve_preserves_obs_class {S : Type} {obsEq : ObsEq}
+    (sg : CostQueryFn → Except String Unit) (f0 : CostQueryFn)
+    {v : Vessel CostQueryFn SpecP2ValueFn S}
+    (hcur : ImplObsEquiv obsEq v.active.impl f0)
+    (hall : ∀ f, v.active.spec f → sg f = .ok () → ImplObsEquiv obsEq f f0)
+    (prop : DynamicProposal CostQueryFn SpecP2ValueFn) :
+    ImplObsEquiv obsEq (tryEvolve v prop sg).1.active.impl f0 ∧
+    (∀ f, (tryEvolve v prop sg).1.active.spec f → sg f = .ok () → ImplObsEquiv obsEq f f0) := by
+  refine ⟨?_, fun f hf hsg => hall f (tryEvolve_monotone v prop sg f hf) hsg⟩
+  by_cases hstr : ∀ x, prop.nextSpec x → v.active.spec x
+  · cases hsg : sg prop.impl with
+    | error _ =>
+        have ha : (tryEvolve v prop sg).1.active = v.active := by
+          unfold tryEvolve; split
+          · simp [Vessel.evolve, Vessel.installChecked, hsg]
+          · contradiction
+        intro q hq; rw [ha]; exact hcur q hq
+    | ok _ =>
+        have hi := (tryEvolve_commits_when v prop sg hstr hsg).1
+        intro q hq; rw [hi]
+        exact hall prop.impl (hstr prop.impl prop.realizes) hsg q hq
+  · have ha := (tryEvolve_rejects_when v prop sg hstr).1
+    intro q hq; rw [ha]; exact hcur q hq
+
+/-- Sufficiency (Branch 2): agreeing implementations + neither vessel can install an
+    observably different implementation imply contextual equivalence across all contexts. -/
+theorem neither_can_change_contextually_equiv {S : Type} {obsEq : ObsEq} (heq : ObsEquivalence obsEq)
+    (sg : CostQueryFn → Except String Unit)
+    {v1 v2 : Vessel CostQueryFn SpecP2ValueFn S}
+    (himpl : ImplObsEquiv obsEq v1.active.impl v2.active.impl)
+    (hno : NeitherCanChangeObs obsEq sg v1 v2) :
+    ContextuallyEquiv obsEq AllContexts sg v1 v2 := by
+  let f0 := v1.active.impl
+  have hgo : ∀ (ctx : ReflectiveContext) (u1 u2 : Vessel CostQueryFn SpecP2ValueFn S),
+      ImplObsEquiv obsEq u1.active.impl f0 →
+      (∀ f, u1.active.spec f → sg f = .ok () → ImplObsEquiv obsEq f f0) →
+      ImplObsEquiv obsEq u2.active.impl f0 →
+      (∀ f, u2.active.spec f → sg f = .ok () → ImplObsEquiv obsEq f f0) →
+      TraceObsEq obsEq (runContextHidden u1 sg ctx).1 (runContextHidden u2 sg ctx).1 := by
+    intro ctx
+    induction ctx with
+    | nil => intro _ _ _ _ _ _; exact TraceObsEq.nil
+    | cons s rest ih =>
+        intro u1 u2 hc1 ha1 hc2 ha2
+        cases s with
+        | query q hq =>
+            simp only [runContextHidden]
+            have hobs := heq.trans _ (f0.run q) _ (hc1 q hq) (heq.symm _ _ (hc2 q hq))
+            exact TraceObsEq.cons hobs (ih u1 u2 hc1 ha1 hc2 ha2)
+        | propose prop =>
+            simp only [runContextHidden]
+            rcases tryEvolve_preserves_obs_class sg f0 hc1 ha1 prop with ⟨hc1', ha1'⟩
+            rcases tryEvolve_preserves_obs_class sg f0 hc2 ha2 prop with ⟨hc2', ha2'⟩
+            exact ih _ _ hc1' ha1' hc2' ha2'
+  intro ctx _
+  exact hgo ctx v1 v2
+    (fun q _ => heq.refl _)
+    (fun f hf hsg => hno f (Or.inl hf) hsg)
+    (fun q hq => heq.symm _ _ (himpl q hq))
+    (fun f hf hsg => hno f (Or.inr hf) hsg)
+
+private theorem separate_by_one_proposal {S : Type} {obsEq : ObsEq} (heq : ObsEquivalence obsEq)
+    (sg : CostQueryFn → Except String Unit)
+    {vA vB : Vessel CostQueryFn SpecP2ValueFn S}
+    (hshort : ContextuallyEquiv obsEq ShortContext sg vA vB)
+    (himpl : ImplObsEquiv obsEq vA.active.impl vB.active.impl)
+    {g h : CostQueryFn} {q : QueryInput} (hq : ValidBounded q)
+    (hgA : vA.active.spec g) (hgNotB : ¬ vB.active.spec g)
+    (hh : vA.active.spec h ∨ vB.active.spec h)
+    (hsg : sg h = .ok ())
+    (hdiffA : ¬ obsEq (h.run q) (vA.active.impl.run q)) : False := by
+  by_cases hhA : vA.active.spec h
+  · -- Construct the 2-element spec `{h, g}`: admitted by `vA`, rejected by `vB` (via `g`).
+    let prop : DynamicProposal CostQueryFn SpecP2ValueFn := {
+      name            := "sep-hg"
+      specName        := "{h,g}"
+      specExpr        := "SpecP2ValueFn"
+      nextSpec        := fun x => x = h ∨ x = g
+      impl            := h
+      strengthensRoot := fun x hx => by
+        rcases hx with hx | hx
+        · rw [hx]; exact vA.active.strengthensRoot h hhA
+        · rw [hx]; exact vA.active.strengthensRoot g hgA
+      realizes        := Or.inl rfl
+    }
+    have hstrA : ∀ x, prop.nextSpec x → vA.active.spec x := by
+      intro x hx
+      rcases hx with hx | hx
+      · rw [hx]; exact hhA
+      · rw [hx]; exact hgA
+    have hnoB : ¬ (∀ x, prop.nextSpec x → vB.active.spec x) :=
+      fun hB => hgNotB (hB g (Or.inr rfl))
+    have hobs := hshort [.propose prop, .query q hq] (ShortContext.proposeQuery prop q hq)
+    have hcA := (tryEvolve_commits_when vA prop sg hstrA hsg).1
+    have hrB := (tryEvolve_rejects_when vB prop sg hnoB).1
+    simp only [runContextHidden] at hobs
+    rw [hcA, hrB] at hobs
+    cases hobs with
+    | cons h1 _ =>
+        exact hdiffA (heq.trans _ _ _ h1 (heq.symm _ _ (himpl q hq)))
+  · -- `h` is admitted by `vB` but not `vA`: the singleton spec `{h}` separates them.
+    have hhB : vB.active.spec h := hh.resolve_left hhA
+    let prop : DynamicProposal CostQueryFn SpecP2ValueFn := {
+      name            := "sep-h"
+      specName        := "{h}"
+      specExpr        := "SpecP2ValueFn"
+      nextSpec        := fun x => x = h
+      impl            := h
+      strengthensRoot := fun x hx => by rw [hx]; exact vB.active.strengthensRoot h hhB
+      realizes        := rfl
+    }
+    have hnoA : ¬ (∀ x, prop.nextSpec x → vA.active.spec x) :=
+      fun hA => hhA (hA h rfl)
+    have hstrB : ∀ x, prop.nextSpec x → vB.active.spec x := by
+      intro x hx; rw [hx]; exact hhB
+    have hobs := hshort [.propose prop, .query q hq] (ShortContext.proposeQuery prop q hq)
+    have hrA := (tryEvolve_rejects_when vA prop sg hnoA).1
+    have hcB := (tryEvolve_commits_when vB prop sg hstrB hsg).1
+    simp only [runContextHidden] at hobs
+    rw [hrA, hcB] at hobs
+    cases hobs with
+    | cons h1 _ =>
+        exact hdiffA (heq.symm _ _ h1)
+
+/-- Necessity from short contexts alone: agreeing on all `ShortContext`s (length ≤ 2)
+    already forces the exact semantic characterization! -/
+theorem short_context_implies_characterization {S : Type} {obsEq : ObsEq} (heq : ObsEquivalence obsEq)
+    (sg : CostQueryFn → Except String Unit)
+    {v1 v2 : Vessel CostQueryFn SpecP2ValueFn S}
+    (hshort : ContextuallyEquiv obsEq ShortContext sg v1 v2) :
+    ImplObsEquiv obsEq v1.active.impl v2.active.impl ∧
+    (ActiveSpecExtEq v1 v2 ∨ NeitherCanChangeObs obsEq sg v1 v2) := by
+  have himpl : ImplObsEquiv obsEq v1.active.impl v2.active.impl := by
+    intro q hq
+    have hobs := hshort [.query q hq] (ShortContext.query q hq)
+    simp only [runContextHidden] at hobs
+    cases hobs with
+    | cons h1 _ => exact h1
+  refine ⟨himpl, Classical.byContradiction fun hneg => ?_⟩
+  have hnotSpec : ¬ ActiveSpecExtEq v1 v2 := fun hs => hneg (Or.inl hs)
+  have hnotNo   : ¬ NeitherCanChangeObs obsEq sg v1 v2 := fun hn => hneg (Or.inr hn)
+  have hexG : ∃ g, (v1.active.spec g ∧ ¬ v2.active.spec g) ∨ (v2.active.spec g ∧ ¬ v1.active.spec g) := by
+    apply Classical.byContradiction; intro h
+    apply hnotSpec; intro g
+    constructor
+    · intro h1; apply Classical.byContradiction; intro h2; exact h ⟨g, Or.inl ⟨h1, h2⟩⟩
+    · intro h2; apply Classical.byContradiction; intro h1; exact h ⟨g, Or.inr ⟨h2, h1⟩⟩
+  have hexH : ∃ h q, ∃ (_ : ValidBounded q),
+      (v1.active.spec h ∨ v2.active.spec h) ∧ sg h = .ok () ∧ ¬ obsEq (h.run q) (v1.active.impl.run q) := by
+    apply Classical.byContradiction; intro h
+    apply hnotNo; intro f hf hsg q hq
+    apply Classical.byContradiction; intro hdiff
+    exact h ⟨f, q, hq, hf, hsg, hdiff⟩
+  rcases hexG with ⟨g, ⟨hg1, hgNot2⟩ | ⟨hg2, hgNot1⟩⟩
+  · rcases hexH with ⟨h, q, hq, hh, hsg, hdiff1⟩
+    exact separate_by_one_proposal heq sg hshort himpl hq hg1 hgNot2 hh hsg hdiff1
+  · rcases hexH with ⟨h, q, hq, hh, hsg, hdiff1⟩
+    have hshortSym : ContextuallyEquiv obsEq ShortContext sg v2 v1 := by
+      intro ctx hctx
+      have hsym : ∀ {xs ys}, TraceObsEq obsEq xs ys → TraceObsEq obsEq ys xs := by
+        intro xs ys hxy
+        induction hxy with
+        | nil => exact TraceObsEq.nil
+        | cons hab _ ih => exact TraceObsEq.cons (heq.symm _ _ hab) ih
+      exact hsym (hshort ctx hctx)
+    have himplSym : ImplObsEquiv obsEq v2.active.impl v1.active.impl :=
+      fun q' hq' => heq.symm _ _ (himpl q' hq')
+    have hdiff2 : ¬ obsEq (h.run q) (v2.active.impl.run q) :=
+      fun h2 => hdiff1 (heq.trans _ _ _ h2 (heq.symm _ _ (himpl q hq)))
+    exact separate_by_one_proposal heq sg hshortSym himplSym hq hg2 hgNot1 hh.symm hsg hdiff2
+
+/--
+Theorem (Exact Characterization of Reflective Contextual Equivalence):
+In the semantic admission model with hidden admission decisions, two vessels are
+contextually equivalent across all finite contexts iff:
+1. their current implementations agree observationally on all bounded queries, AND
+2. either their active specifications are extensionally equal, or neither vessel
+   can install an observably different implementation.
+-/
+theorem contextual_equiv_characterization {S : Type} {obsEq : ObsEq} (heq : ObsEquivalence obsEq)
+    (sg : CostQueryFn → Except String Unit)
+    (v1 v2 : Vessel CostQueryFn SpecP2ValueFn S) :
+    ContextuallyEquiv obsEq AllContexts sg v1 v2 ↔
+      ImplObsEquiv obsEq v1.active.impl v2.active.impl ∧
+      (ActiveSpecExtEq v1 v2 ∨ NeitherCanChangeObs obsEq sg v1 v2) := by
+  constructor
+  · intro hall
+    exact short_context_implies_characterization heq sg (fun ctx _ => hall ctx trivial)
+  · rintro ⟨himpl, hspec | hno⟩
+    · exact ext_eq_specs_contextually_equiv heq sg himpl hspec
+    · exact neither_can_change_contextually_equiv heq sg himpl hno
+
+/--
+Theorem (Short-Context Completeness — Bound of 2):
+Two vessels are indistinguishable by all finite reflective contexts iff they are
+indistinguishable by contexts of length ≤ 2 (`[.query q]` or `[.propose p, .query q]`).
+Equivalently, if ANY finite context distinguishes two vessels, a single query —
+optionally preceded by a single proposal — suffices.
+-/
+theorem contextual_equiv_iff_short_context {S : Type} {obsEq : ObsEq} (heq : ObsEquivalence obsEq)
+    (sg : CostQueryFn → Except String Unit)
+    (v1 v2 : Vessel CostQueryFn SpecP2ValueFn S) :
+    ContextuallyEquiv obsEq AllContexts sg v1 v2 ↔
+      ContextuallyEquiv obsEq ShortContext sg v1 v2 := by
+  constructor
+  · intro hall ctx _; exact hall ctx trivial
+  · intro hshort
+    exact (contextual_equiv_characterization heq sg v1 v2).mpr
+      (short_context_implies_characterization heq sg hshort)
+
+/--
+Corollary (Tightness of the Bound — 2 is Sometimes Necessary and Always Sufficient):
+1. Arbitrarily many queries without a proposal do not suffice (`vesselP2Pad8` vs `vesselP3Pad8`).
+2. A 2-step context `[.propose dynPad12P2, .query q]` separates them (even with hidden admission).
+3. For ALL vessels, ANY equivalence `obsEq`, and ANY `shadowGate`, a `ShortContext` (length ≤ 2)
+   suffices whenever ANY finite reflective context can distinguish them.
+-/
+theorem short_context_bound_is_tight :
+    ContextuallyEquiv ObsCostEq QueryOnlyContext costShadowGate vesselP2Pad8 vesselP3Pad8 ∧
+    ¬ ContextuallyEquiv ObsCostEq ShortContext costShadowGate vesselP2Pad8 vesselP3Pad8 ∧
+    (∀ {S : Type} {obsEq : ObsEq}, ObsEquivalence obsEq →
+      ∀ (sg : CostQueryFn → Except String Unit) (v1 v2 : Vessel CostQueryFn SpecP2ValueFn S),
+        ¬ ContextuallyEquiv obsEq AllContexts sg v1 v2 →
+        ¬ ContextuallyEquiv obsEq ShortContext sg v1 v2) := by
+  refine ⟨query_only_cannot_distinguish_spec, ?_, ?_⟩
+  · intro hshort
+    exact proposal_context_distinguishes_spec_even_hidden
+      ((contextual_equiv_iff_short_context obsCost_equivalence costShadowGate vesselP2Pad8 vesselP3Pad8).mpr hshort)
+  · intro _ _ heq sg v1 v2 hneq hshort
+    exact hneq ((contextual_equiv_iff_short_context heq sg v1 v2).mpr hshort)
+
 end Theseus.Examples.ReflectiveContext
