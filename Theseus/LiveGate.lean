@@ -9,18 +9,10 @@ open Lean
 def allowedAxioms : Array Name :=
   #[``propext, ``Classical.choice, ``Quot.sound]
 
-structure SourceProposal where
-  name        : String
-  specName    : String
-  specExpr    : String
-  implSource  : String
-  proofSource : String
-  rawSource   : Option String := none
-
 /-- Cached base `Environment` imported once from compiled `.olean` modules. -/
 structure LiveEnv where
   baseEnv  : Environment
-  onAccept : String → String → Option String → SourceProposal → IO Unit := fun _ _ _ _ => pure ()
+  onAccept : Option (Json → IO Unit) := none
 
 /-- Initialize `.olean` search path and import `modules` once for repeated fast live checks. -/
 unsafe def initLiveEnvUnsafe (modules : Array Name) : IO LiveEnv := do
@@ -67,9 +59,15 @@ Candidates provide only:
 - `Candidate.impl : <implType>`
 - `Candidate.strengthens : ∀ f, NextSpec f → PrevSpec f`
 - `Candidate.impl_satisfies_next : NextSpec Candidate.impl`
-Root anchoring (`NextSpec → RootSpec`) is derived automatically by transitivity in `Vessel.evolve`
-(and at Gen 0 boot `PrevSpec` is `RootSpec`, so `Candidate.strengthens` discharges it directly).
 -/
+structure SourceProposal where
+  name        : String
+  specName    : String
+  specExpr    : String
+  implSource  : String
+  proofSource : String
+  rawSource   : Option String := none
+
 def SourceProposal.candidateSource (openNamespace : String) (p : SourceProposal) : String :=
   match p.rawSource with
   | some raw => raw

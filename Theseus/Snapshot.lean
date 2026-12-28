@@ -1,5 +1,5 @@
 import Theseus.LiveGate
-import SQLite.LowLevel
+import SQLite.Interpolation
 
 namespace Theseus
 
@@ -60,6 +60,17 @@ namespace Theseus.LiveGate
 
 open Lean
 
+def notifyAccept (live : LiveEnv) (openNamespace rootSpecExpr : String)
+    (prevSpecExpr : Option String) (prop : SourceProposal) : IO Unit := do
+  if let some record := live.onAccept then
+    record <| json% {
+      event: $(if prevSpecExpr.isNone then "boot" else "evolve"),
+      name: $(prop.name), openNamespace: $(openNamespace),
+      rootSpecExpr: $(rootSpecExpr), prevSpecExpr: $(prevSpecExpr),
+      specName: $(prop.specName), specExpr: $(prop.specExpr),
+      source: $(prop.candidateSource openNamespace)
+    }
+
 def bootLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
     (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
     (gen0Prop : SourceProposal) (initState : S) :
@@ -67,7 +78,7 @@ def bootLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : T
   match ← verifyBootGen live domain gen0Prop with
   | .rejected stage reason => return .error s!"Gen 0 boot rejected [{stage}]: {reason}"
   | .admitted g0 axs =>
-      live.onAccept domain.openNamespace domain.rootSpecExpr none gen0Prop
+      notifyAccept live domain.openNamespace domain.rootSpecExpr none gen0Prop
       return .ok (Vessel.boot g0 initState, axs)
 
 def evolveLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
@@ -83,7 +94,7 @@ def evolveLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S :
       let (v', outcome) := v.evolve checkedProp shadowGate
       match outcome with
       | .committed =>
-          live.onAccept domain.openNamespace domain.rootSpecExpr (some v.active.specExpr) prop
+          notifyAccept live domain.openNamespace domain.rootSpecExpr (some v.active.specExpr) prop
           return (v', .committed axs)
       | .rejectedShadow msg  => return (v', .rejectedShadow msg)
       | .rejectedPreBoot s r => return (v', .rejectedPreBoot s r)
@@ -94,24 +105,14 @@ namespace Theseus.Snapshot
 
 open Lean Theseus.LiveGate
 
-def attach (live : LiveEnv) : List String → IO LiveEnv
-  | [] => return live
-  | ["--snapshots", path] => do
-    if path.isEmpty then throw <| IO.userError "Usage: theseus [--snapshots PATH]"
-    let db ← SQLite.open path
-    db.exec "PRAGMA busy_timeout = 5000"
-    db.exec "CREATE TABLE IF NOT EXISTS snapshots (seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), payload TEXT NOT NULL)"
-    return { live with
-      onAccept := fun openNamespace rootSpecExpr prevSpecExpr prop => do
-        let stmt ← db.prepare "INSERT INTO snapshots (seq, payload) VALUES (NULL, ?1)"
-        stmt.bindText 1 <| (Json.mkObj [
-          ("event", toJson (if prevSpecExpr.isNone then "boot" else "evolve")),
-          ("name", toJson prop.name), ("openNamespace", toJson openNamespace),
-          ("rootSpecExpr", toJson rootSpecExpr), ("prevSpecExpr", toJson prevSpecExpr),
-          ("specName", toJson prop.specName), ("specExpr", toJson prop.specExpr),
-          ("source", toJson (prop.candidateSource openNamespace))
-        ]).compress
-        stmt.exec }
-  | _ => throw <| IO.userError "Usage: theseus [--snapshots PATH]"
+def attach (live : LiveEnv) (path : String) : IO LiveEnv := do
+  if path.isEmpty then throw <| IO.userError "Usage: theseus [--snapshots PATH]"
+  let db ← SQLite.open path
+  db.exec "PRAGMA busy_timeout = 5000"
+  db.exec "CREATE TABLE IF NOT EXISTS snapshots (seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), payload TEXT NOT NULL)"
+  return { live with
+    onAccept := some fun json => do
+      let payload := json.compress
+      db exec! "INSERT INTO snapshots (seq, payload) VALUES (NULL, {payload})" }
 
 end Theseus.Snapshot

@@ -1,5 +1,7 @@
 import Theseus
+import Cli
 
+open Cli
 open Theseus
 open Theseus.LiveGate
 open Theseus.Examples.Allocator
@@ -396,7 +398,7 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
   assertEq "verified NI composition" safeA safeB
   IO.println s!"  - reflective trace checks:  trigger leak {leakA.outs} vs {leakB.outs}; veto paradox {vetoA.outs} vs {vetoB.outs}; composed NI {safeA.outs}"
 
-def main (args : List String) : IO Unit := do
+def runDemo (p : Parsed) : IO UInt32 := do
   let live ← initLiveEnv #[
     `Theseus.Core,
     `Theseus.LiveGate,
@@ -404,9 +406,22 @@ def main (args : List String) : IO Unit := do
     `Theseus.Examples.NonInterference,
     `Theseus.Examples.Observational
   ]
-  let live ← Theseus.Snapshot.attach live args
+  let live ← match p.flag? "snapshots" with
+    | some flag => Theseus.Snapshot.attach live (flag.as! String)
+    | none => pure live
   runGateSecurityAudit live
   runAllocatorDemo live
   runNonInterferenceDemo live
   runObservationalEndToEnd live
   IO.println "\nAll end-to-end live Lean-kernel vessel checks, rollbacks, and assertions passed."
+  return 0
+
+def theseusCmd : Cmd := `[Cli|
+  theseus VIA runDemo;
+  "Run the end-to-end live Lean-kernel vessel checks."
+  FLAGS:
+    snapshots : String; "Record accepted generations in the SQLite database at PATH."
+]
+
+def main (args : List String) : IO UInt32 :=
+  theseusCmd.validate args

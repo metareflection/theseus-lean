@@ -14,3 +14,8 @@ supportInterpreter = true
 name = "leansqlite"
 git = "https://github.com/leanprover/leansqlite.git"
 rev = "v4.37.0"
+
+[[require]]
+name = "Cli"
+git = "https://github.com/leanprover/lean4-cli.git"
+rev = "v4.37.0"
