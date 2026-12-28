@@ -57,7 +57,7 @@ There is a second way to close the evolution channel — not by policing every t
 
 Switching from one legal version to another can only leak if the active specification permits **multiple observationally distinguishable behaviors** on the same public view (latitude). Parameterize observation by any relation `ObsEq` on outcomes (`Theseus/Examples/Observational.lean`), and call a specification *observationally tight* (`SpecImpliesObsNI`) when any two legal outcomes on low-equivalent inputs are `ObsEq`-equivalent. Once the monotone ratchet reaches such an anchor:
 
-1. **Ratchet immunity (`obs_ratchet_immunity`):** trace non-interference under `ObsEq` holds across arbitrary finite traces — with **zero** non-interference assumptions on triggers, meta-strategies, synthesizers, or veto gates.
+1. **Ratchet immunity (`obs_ratchet_immunity`, and directly on `Core.Vessel` via `vessel_obs_ratchet_immunity`):** trace non-interference under `ObsEq` holds across arbitrary finite traces — with **zero** non-interference assumptions on triggers, meta-strategies, synthesizers, or veto gates.
 2. **Observational maximality (`obs_maximality`):** for any transitive `ObsEq`, every subsequent realizable strengthening preserves the exact set of observable outcomes modulo `ObsEq`. Specification evolution has reached its observable limit, while implementation malleability remains open.
 
 ---
@@ -87,9 +87,13 @@ On the live vessel (`Theseus/Examples/ObservationalLive.lean`), this yields a co
 
 Observational maximality asks what happens when an observer can *see more*. There is a dual question: what happens when an observer can *do more*?
 
-Consider two vessels running byte-identical `pad8Rec`, one under `P2_CostNI` and the other under `P3_FixedCost8`:
+Consider two `Vessel`s running byte-identical `pad8Rec`, one under `P2_CostNI` and the other under `P3_FixedCost8`, tested by finite contexts with hidden admission decisions (`Theseus/Examples/ReflectiveContext.lean`):
 
-- An observer limited to issuing queries cannot distinguish them, even when observing `cost`.
-- An observer who can propose `pad12` distinguishes them immediately — one admits the proposal and the other rejects it. Even if the admission decision itself is hidden, issuing one more query after proposing `pad12` reveals `cost = 12` versus `cost = 8`.
+| What the observer can **see** \ **do** | Query-only (`QueryOnlyContext`) | Query + Propose (`AllContexts`, hidden admission) |
+|---|---|---|
+| Return values only (`ObsValueEq`) | Indistinguishable (`query_only_cannot_distinguish_spec`) | Still indistinguishable (`value_observer_with_proposals_cannot_distinguish_spec`) |
+| Values + logical cost (`ObsCostEq`) | Indistinguishable (`query_only_cannot_distinguish_spec`) | **Distinguishable** (`proposal_context_distinguishes_spec_even_hidden`: propose `pad12`, then query → `cost 12` vs. `8`) |
+
+By contrast, refactoring `pad8Rec → pad8Accum` under maximal `P3_FixedCost8` remains indistinguishable even to proposal-capable `ObsCostEq` contexts (`p3_impl_refactor_fully_contextually_equiv`), and calling `Vessel.rollback` returns the vessel to the `P2_CostNI` contextual class (`rollback_restores_p2_contextual_class`).
 
 **The specification itself becomes observable through reflection.** Even the boundary between present behavior and possible futures is relative to what interactions an observer is allowed to perform.

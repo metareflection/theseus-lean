@@ -62,16 +62,42 @@ private def theoremsToAudit : List Name := [
   ``Theseus.Examples.Observational.no_p2_cost_strengthens_p3,
   ``Theseus.Examples.Observational.enrichment_reopens_evolution_channel,
   ``Theseus.Examples.Observational.enrichment_breaks_maximality_and_p3_restores_it,
-  ``Theseus.Examples.Observational.runBoundedCostQuery_rejects_nine
+  ``Theseus.Examples.Observational.runBoundedCostQuery_rejects_nine,
+
+  -- Direct Vessel immunity & Reflective Contextual Equivalence
+  ``Theseus.Examples.ReflectiveContext.tryEvolve_monotone,
+  ``Theseus.Examples.ReflectiveContext.tryEvolve_preserves_anchor,
+  ``Theseus.Examples.ReflectiveContext.tryEvolve_preserves_session,
+  ``Theseus.Examples.ReflectiveContext.vessel_obs_ratchet_immunity,
+  ``Theseus.Examples.ReflectiveContext.vessel_p2_value_immune,
+  ``Theseus.Examples.ReflectiveContext.vessel_p3_cost_immune,
+  ``Theseus.Examples.ReflectiveContext.query_only_cannot_distinguish_spec,
+  ``Theseus.Examples.ReflectiveContext.value_observer_with_proposals_cannot_distinguish_spec,
+  ``Theseus.Examples.ReflectiveContext.proposal_context_distinguishes_spec_even_hidden,
+  ``Theseus.Examples.ReflectiveContext.p3_impl_refactor_fully_contextually_equiv,
+  ``Theseus.Examples.ReflectiveContext.rollback_restores_p2_contextual_class,
+  ``Theseus.Examples.ReflectiveContext.visible_admission_separates_specs_preserves_impl_refactor
 ]
 
 run_cmd do
   let env ← getEnv
   for decl in theoremsToAudit do
     if !env.contains decl then
-      throwError "Axiom audit failed: missing declaration `{decl}`"
+      throwError "Axiom audit failed: missing required theorem `{decl}`"
+  let allTheorems : Array Name := env.constants.fold (fun (acc : Array Name) name cinfo =>
+    if (`Theseus).isPrefixOf name then
+      match cinfo with
+      | ConstantInfo.thmInfo _ => acc.push name
+      | _ => acc
+    else acc) #[]
+  for name in allTheorems do
+    let axs ← liftCoreM (Lean.collectAxioms name)
+    for ax in axs do
+      if !allowedFoundationalAxioms.contains ax then
+        throwError "Axiom audit failed: `{name}` depends on forbidden axiom `{ax}`"
+  for decl in theoremsToAudit do
     let axs ← liftCoreM (Lean.collectAxioms decl)
     for ax in axs do
       if !allowedFoundationalAxioms.contains ax then
         throwError "Axiom audit failed: `{decl}` depends on forbidden axiom `{ax}`"
-  logInfo m!"Axiom audit passed: {theoremsToAudit.length} theorems checked, zero sorryAx, zero custom axioms."
+  logInfo m!"Axiom audit passed: {theoremsToAudit.length} named theorems + all {allTheorems.size} static Theseus.* theorems checked, zero sorryAx, zero custom axioms."

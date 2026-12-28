@@ -433,6 +433,17 @@ def runObservationalEndToEnd (live : LiveEnv) : IO Unit := do
     (← evolveLive live costDomain vSecP3 pad12P2Prop costShadowGate)
   IO.println s!"  - spec-only ratchet (P2->P3): byte-identical implSource; pad12 (P3 & P2 downgrade) now rejected [harness_verify]"
 
+  -- Phase 3b: Hidden-admission contextual distinction (`pad8Rec` under P2_CostNI vs P3_FixedCost8):
+  --   Even ignoring the swap return value (hidden admission!), proposing `pad12` then querying `sPub`
+  --   distinguishes `vPub1` (P2_CostNI -> cost=12) from `vPubP3` (P3_FixedCost8 -> cost=8)!
+  let (vSilentP2, _) ← evolveLive live costDomain vPub1 pad12P2Prop costShadowGate
+  let (vSilentP3, _) ← evolveLive live costDomain vPubP3 pad12P2Prop costShadowGate
+  let .ok (_, obsSilentP2) := queryVessel vSilentP2 sPub | throw <| IO.userError "silent P2 query failed"
+  let .ok (_, obsSilentP3) := queryVessel vSilentP3 sPub | throw <| IO.userError "silent P3 query failed"
+  assertEqIO "hidden-admission probe distinguishes P2 (cost=12) vs P3 (cost=8)"
+    (obsSilentP2, obsSilentP3) (⟨[10], 12⟩, ⟨[10], 8⟩)
+  IO.println s!"  - hidden-admission context:   propose pad12 + query -> P2 cost={obsSilentP2.cost} vs P3 cost={obsSilentP3.cost} (spec becomes observable)"
+
   -- Phase 4: Under `P3_FixedCost8`, swap implementation (`pad8Rec -> pad8Accum`) on `store.length > 3`:
   --          active module & executed closure diverge, yet observed `(out, cost)` stays identical!
   let pad8AccumTrigger : CostVessel → QueryInput → CostOutcome → Option SourceProposal :=
