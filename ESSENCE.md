@@ -47,13 +47,14 @@ Suppose version A (`denyAll`, returning `[]`) is proved non-interfering, and ver
 - **Veto-gate paradox (`secret_gate_insufficient`):** even if every policy *and* the reflection trigger are proved non-interfering, an admission gate that merely defers upgrades while a secret is present still leaks. Two executions start on A, end on B, and receive identical public input on step 2 after the secret has vanished — yet return `[10]` vs. `[]` because one upgraded earlier than the other. The system remembered the secret in the timing of its own evolution.
 - **Meta-trigger leak (`meta_trigger_leak`):** even when every first-order evolution strategy is proved non-interfering, a second-order strategy that chooses *which* verified strategy to install based on a secret leaks on step 3.
 
-Verifying every program a system may become does not suffice to verify the process of becoming. The active program is itself state. One sufficient discipline is to establish non-interference across computation, evolution strategy, meta-strategy, and admission gate (`reflective_trace_ni`, `open_reflective_trace_ni`).
+Verifying every program a system may become does not suffice to verify the process of becoming, because the active program is itself state. Here are two ways to close the evolution channel:
+
+1. **Verify the machinery of change (`reflective_trace_ni`, `open_reflective_trace_ni`):** one sufficient discipline is to prove non-interference at every reflective level — computation, evolution strategy, meta-strategy, and admission gate (plus extensionality for open-ended proposals).
+2. **Eliminate the latitude that makes switching observable (next section):** instead of policing every trigger and gate up the reflective tower, ratchet the specification until all legal replacements agree observationally.
 
 ---
 
 ## Ratchet immunity and observational maximality
-
-There is a second way to close the evolution channel — not by policing every trigger and gate, but by removing the wiggle room that lets switching versions communicate anything.
 
 Switching from one legal version to another can only leak if the active specification permits **multiple observationally distinguishable behaviors** on the same public view (latitude). Parameterize observation by any relation `ObsEq` on outcomes (`Theseus/Examples/Observational.lean`), and call a specification *observationally tight* (`SpecImpliesObsNI`) when any two legal outcomes on low-equivalent inputs are `ObsEq`-equivalent. Once the monotone ratchet reaches such an anchor:
 
