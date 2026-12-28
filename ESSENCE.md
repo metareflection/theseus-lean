@@ -12,7 +12,7 @@ A reflective system carries two distinct pieces of state:
 When a running system can evolve both, two changes decouple that are usually conflated:
 
 - **Changing the future without changing the present:** tightening the specification while keeping the implementation byte-identical leaves every present query unchanged, yet narrows which future implementations can ever be installed.
-- **Changing the implementation without changing observable behavior:** once the specification is tight with respect to what an observer can see, the system can still swap in a structurally different implementation, yet no observer can distinguish the new execution from the old one — or even detect that a swap occurred.
+- **Changing the implementation without changing observable behavior:** once the specification is tight with respect to what an observer can see, the system can still swap in a structurally different implementation, yet an observer limited to those observations cannot distinguish the new execution from the old one — or even detect that a swap occurred.
 
 One asymmetry keeps self-modification governable: the running system may only **narrow** its own future (a monotone specification ratchet). Only the host operator calling **rollback** may widen it again, restoring an earlier contract without violating the immutable root guarantee.
 
@@ -85,11 +85,11 @@ On the live vessel (`Theseus/Examples/ObservationalLive.lean`), this yields a co
 
 ## Full circle: when the specification itself becomes observable
 
+Observational maximality asks what happens when an observer can *see more*. There is a dual question: what happens when an observer can *do more*?
+
 Consider two vessels running byte-identical `pad8Rec`, one under `P2_CostNI` and the other under `P3_FixedCost8`:
 
 - An observer limited to issuing queries cannot distinguish them, even when observing `cost`.
-- An observer who can propose `pad12` distinguishes them immediately: one admits the proposal and the other rejects it.
+- An observer who can propose `pad12` distinguishes them immediately — one admits the proposal and the other rejects it. Even if the admission decision itself is hidden, issuing one more query after proposing `pad12` reveals `cost = 12` versus `cost = 8`.
 
 **The specification itself becomes observable through reflection.** Even the boundary between present behavior and possible futures is relative to what interactions an observer is allowed to perform.
-
-In a reflective system, **implementations determine present behavior, while specifications determine possible futures**. Verifying each version alone cannot secure the transitions between versions while behavioral latitude remains; ratcheting to an observationally tight specification closes the evolution channel without freezing the code — until a richer observer opens a new axis of latitude, or observes what the system might become.
