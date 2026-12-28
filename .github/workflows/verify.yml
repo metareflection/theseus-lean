@@ -1,0 +1,28 @@
+name: Verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan and Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" show
+
+      - name: Build library and executable
+        run: lake build
+
+      - name: Run live Lean-kernel gate and case studies
+        run: lake exe theseus
+
+      - name: Audit axioms across all theorems
+        run: lake env lean Tests/AxiomCheck.lean
