@@ -585,12 +585,35 @@ def NeitherCanChangeObs {S : Type} (obsEq : ObsEq) (sg : CostQueryFn → Except 
   ∀ f, (v1.active.spec f ∨ v2.active.spec f) → sg f = .ok () →
     ImplObsEquiv obsEq f v1.active.impl
 
-/-- A short context is either 1 query `[.query q hq]` or 1 proposal + 1 query `[.propose prop, .query q hq]`. -/
+/-- A specification permitting at most two implementations (`{h, g}`, or `{h}` when `h = g`). -/
+def AtMostTwoSpec (sp : CostQueryFn → Prop) : Prop :=
+  ∃ h g : CostQueryFn, ∀ x, sp x → x = h ∨ x = g
+
+/-- Contexts of length at most 1 (empty, single query, or single silent proposal). -/
+def LenLeOneContext (ctx : ReflectiveContext) : Prop :=
+  ctx.length ≤ 1
+
+/--
+A short context is either:
+- a single query `[.query q hq]`, or
+- a single proposal whose specification permits at most two implementations, followed by one query.
+-/
 inductive ShortContext : ReflectiveContext → Prop where
   | query (q : QueryInput) (hq : ValidBounded q) :
       ShortContext [.query q hq]
-  | proposeQuery (prop : DynamicProposal CostQueryFn SpecP2ValueFn) (q : QueryInput) (hq : ValidBounded q) :
+  | proposeQuery (prop : DynamicProposal CostQueryFn SpecP2ValueFn)
+      (htwo : AtMostTwoSpec prop.nextSpec) (q : QueryInput) (hq : ValidBounded q) :
       ShortContext [.propose prop, .query q hq]
+
+/-- No context of length ≤ 1 (even a single proposal) can distinguish `vesselP2Pad8` from `vesselP3Pad8`. -/
+theorem len_le_one_cannot_distinguish_spec :
+    ContextuallyEquiv ObsCostEq LenLeOneContext costShadowGate vesselP2Pad8 vesselP3Pad8 := by
+  intro ctx hlen
+  match ctx with
+  | [] => exact TraceObsEq.nil
+  | [.query q _] => exact TraceObsEq.cons ⟨rfl, rfl⟩ TraceObsEq.nil
+  | [.propose _] => exact TraceObsEq.nil
+  | _ :: _ :: _ => simp [LenLeOneContext] at hlen
 
 /-- Sufficiency (Branch 1): agreeing implementations + extensionally equal active specs
     imply contextual equivalence across all finite contexts. -/
@@ -730,7 +753,8 @@ private theorem separate_by_one_proposal {S : Type} {obsEq : ObsEq} (heq : ObsEq
       · rw [hx]; exact hgA
     have hnoB : ¬ (∀ x, prop.nextSpec x → vB.active.spec x) :=
       fun hB => hgNotB (hB g (Or.inr rfl))
-    have hobs := hshort [.propose prop, .query q hq] (ShortContext.proposeQuery prop q hq)
+    have hobs := hshort [.propose prop, .query q hq]
+      (ShortContext.proposeQuery prop ⟨h, g, fun _ hx => hx⟩ q hq)
     have hcA := (tryEvolve_commits_when vA prop sg hstrA hsg).1
     have hrB := (tryEvolve_rejects_when vB prop sg hnoB).1
     simp only [runContextHidden] at hobs
@@ -753,7 +777,8 @@ private theorem separate_by_one_proposal {S : Type} {obsEq : ObsEq} (heq : ObsEq
       fun hA => hhA (hA h rfl)
     have hstrB : ∀ x, prop.nextSpec x → vB.active.spec x := by
       intro x hx; rw [hx]; exact hhB
-    have hobs := hshort [.propose prop, .query q hq] (ShortContext.proposeQuery prop q hq)
+    have hobs := hshort [.propose prop, .query q hq]
+      (ShortContext.proposeQuery prop ⟨h, h, fun _ hx => Or.inl hx⟩ q hq)
     have hrA := (tryEvolve_rejects_when vA prop sg hnoA).1
     have hcB := (tryEvolve_commits_when vB prop sg hstrB hsg).1
     simp only [runContextHidden] at hobs
@@ -851,18 +876,20 @@ theorem contextual_equiv_iff_short_context {S : Type} {obsEq : ObsEq} (heq : Obs
 /--
 Corollary (Tightness of the Bound — 2 is Sometimes Necessary and Always Sufficient):
 1. Arbitrarily many queries without a proposal do not suffice (`vesselP2Pad8` vs `vesselP3Pad8`).
-2. A 2-step context `[.propose dynPad12P2, .query q]` separates them (even with hidden admission).
-3. For ALL vessels, ANY equivalence `obsEq`, and ANY `shadowGate`, a `ShortContext` (length ≤ 2)
-   suffices whenever ANY finite reflective context can distinguish them.
+2. No context of length ≤ 1 (even a single silent proposal) suffices (`len_le_one_cannot_distinguish_spec`).
+3. A 2-step `ShortContext` with a specification permitting at most two implementations separates them.
+4. For ALL vessels, ANY equivalence `obsEq`, and ANY `shadowGate`, a `ShortContext` (at most one
+   proposal permitting at most two implementations + one query) suffices whenever ANY finite context does.
 -/
 theorem short_context_bound_is_tight :
     ContextuallyEquiv ObsCostEq QueryOnlyContext costShadowGate vesselP2Pad8 vesselP3Pad8 ∧
+    ContextuallyEquiv ObsCostEq LenLeOneContext costShadowGate vesselP2Pad8 vesselP3Pad8 ∧
     ¬ ContextuallyEquiv ObsCostEq ShortContext costShadowGate vesselP2Pad8 vesselP3Pad8 ∧
     (∀ {S : Type} {obsEq : ObsEq}, ObsEquivalence obsEq →
       ∀ (sg : CostQueryFn → Except String Unit) (v1 v2 : Vessel CostQueryFn SpecP2ValueFn S),
         ¬ ContextuallyEquiv obsEq AllContexts sg v1 v2 →
         ¬ ContextuallyEquiv obsEq ShortContext sg v1 v2) := by
-  refine ⟨query_only_cannot_distinguish_spec, ?_, ?_⟩
+  refine ⟨query_only_cannot_distinguish_spec, len_le_one_cannot_distinguish_spec, ?_, ?_⟩
   · intro hshort
     exact proposal_context_distinguishes_spec_even_hidden
       ((contextual_equiv_iff_short_context obsCost_equivalence costShadowGate vesselP2Pad8 vesselP3Pad8).mpr hshort)
