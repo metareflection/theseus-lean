@@ -146,6 +146,15 @@ theorem strengthens : ∀ f, _root_.SpecP0 f → _root_.SpecP0 f := fun _ h => h
 theorem impl_satisfies_next : _root_.SpecP0 impl := trivial
 end Candidate
 "
+    }),
+    ("candidate-local specExpr", "spec_validate", {
+      name := "local_spec", specName := "P0-local", specExpr := "Candidate.LocalSpec"
+      implSource := "abbrev LocalSpec : AllocatorFn → Prop := SpecP0\ndef impl : AllocatorFn := equalShareFn"
+      proofSource := "
+theorem next_implies_root : ∀ f, LocalSpec f → SpecP0 f := fun _ h => h
+theorem strengthens : ∀ f, LocalSpec f → SpecP0 f := fun _ h => h
+theorem impl_satisfies_next : LocalSpec impl := equalShare_satisfies_p0
+"
     })
   ]
 

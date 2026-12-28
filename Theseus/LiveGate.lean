@@ -145,6 +145,28 @@ def auditConstant (env : Environment) (declName : Name) (requireSafeDef : Bool :
       return .error s!"Forbidden axiom `{ax}` used by `{declName}`"
   return .ok axs
 
+/--
+Verify that `specExpr` elaborates cleanly as a closed predicate `<implTypeExpr> → Prop`
+directly in `live.baseEnv` (independent of any candidate-local declarations!), adds no
+forbidden constants, and uses only allowed foundational axioms.
+-/
+def verifySpecClosedInBaseEnv {α : Type} {RootSpec : α → Prop} {Box : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec Box) (label specExpr : String) :
+    IO (Except String Unit) := do
+  if let .error e := validateSpecExpr label specExpr then
+    return .error e
+  let specCheckSrc :=
+    s!"namespace HostSpecCheck\nopen {domain.openNamespace}\nabbrev Spec : {domain.implTypeExpr} → Prop := ({specExpr})\nend HostSpecCheck\n"
+  let (envSpec, msgsSpec) ← Lean.Elab.process specCheckSrc live.baseEnv {} (some "spec_check.lean")
+  if msgsSpec.hasErrors then
+    return .error s!"{label} expression `{specExpr}` is not closed over the base environment:\n{← formatErrors msgsSpec}"
+  match auditAddedConstants live.baseEnv envSpec [] (some `HostSpecCheck) "HostSpecCheck" with
+  | .error e => return .error e
+  | .ok () =>
+      match ← auditConstant envSpec `HostSpecCheck.Spec (requireSafeDef := false) with
+      | .error e => return .error e
+      | .ok _ => return .ok ()
+
 /-- Build the immutable host verification harness anchored to `prevSpecExpr` (from `v.active.specExpr`) and `rootSpecExpr`. -/
 def mkRatchetHarness {α : Type} {RootSpec : α → Prop} {Box : Type}
     (domain : LiveDomain α RootSpec Box)
@@ -200,11 +222,11 @@ unsafe def verifyGenUnsafe {α : Type} {RootSpec : α → Prop} {Box : Type}
     (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
     (genId : Nat) (prevSpecExpr : String) (prop : SourceProposal) :
     IO (CheckResult (VerifiedGen α RootSpec)) := do
-  if let .error e := validateSpecExpr "rootSpec" domain.rootSpecExpr then
+  if let .error e := ← verifySpecClosedInBaseEnv live domain "rootSpec" domain.rootSpecExpr then
     return .rejected "spec_validate" e
-  if let .error e := validateSpecExpr "prevSpec" prevSpecExpr then
+  if let .error e := ← verifySpecClosedInBaseEnv live domain "prevSpec" prevSpecExpr then
     return .rejected "spec_validate" e
-  if let .error e := validateSpecExpr "nextSpec" prop.specExpr then
+  if let .error e := ← verifySpecClosedInBaseEnv live domain "nextSpec" prop.specExpr then
     return .rejected "spec_validate" e
   let candSrc := prop.candidateSource domain.openNamespace
   let reserved := [`HostHarness.RootSpec, `HostHarness.PrevSpec, `HostHarness.NextSpec,
