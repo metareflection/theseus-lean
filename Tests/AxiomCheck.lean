@@ -11,6 +11,7 @@ private def theoremsToAudit : List Name := [
   -- Core microkernel
   ``Theseus.Vessel.active_satisfies_root,
   ``Theseus.Vessel.evolve_monotone,
+  ``Theseus.Vessel.installChecked_preserves_session,
   ``Theseus.Vessel.evolve_preserves_session,
   ``Theseus.Vessel.rollback_preserves_root_and_session,
   ``Theseus.Vessel.rollback_after_commit,

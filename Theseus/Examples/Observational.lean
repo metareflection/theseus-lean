@@ -1,4 +1,5 @@
 import Theseus.Core
+import Theseus.LiveGate
 import Theseus.Examples.NonInterference
 
 namespace Theseus.Examples.Observational
@@ -568,5 +569,19 @@ theorem runBoundedCostQuery_rejects_nine :
   exact ⟨q, rfl, fun _ =>
     ⟨s!"Invalid store: length {q.store.length} exceeds bound {MAX_STORE_LEN}",
      by simp [runBoundedCostQuery, q, MAX_STORE_LEN]⟩⟩
+
+/-- Nominal zero-parameter wrapper enabling `LiveGate` extraction of a verified `CostQueryFn` generation. -/
+structure CostVerifiedGen where
+  gen : VerifiedGen CostQueryFn SpecP2ValueFn
+
+def costDomain : LiveGate.LiveDomain CostQueryFn SpecP2ValueFn CostVerifiedGen := {
+  openNamespace := "Theseus.Examples.NonInterference Theseus.Examples.Observational"
+  implTypeExpr  := "CostQueryFn"
+  rootSpecExpr  := "SpecP2ValueFn"
+  boxTypeName   := ``CostVerifiedGen
+  boxTypeExpr   := "CostVerifiedGen"
+  boxCtorExpr   := "CostVerifiedGen.mk"
+  unbox         := CostVerifiedGen.gen
+}
 
 end Theseus.Examples.Observational

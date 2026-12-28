@@ -1,4 +1,5 @@
 import Lean
+import Theseus.Core
 
 namespace Theseus.LiveGate
 
@@ -7,11 +8,6 @@ open Lean
 /-- Only Lean's three standard foundational axioms are permitted (never `sorryAx` or custom axioms). -/
 def allowedAxioms : Array Name :=
   #[``propext, ``Classical.choice, ``Quot.sound]
-
-/-- Result of running Lean's elaborator, kernel, and axiom auditor on candidate source code. -/
-inductive CheckResult (α : Type) where
-  | admitted (val : α) (axioms : Array Name)
-  | rejected (stage : String) (reason : String)
 
 /-- Cached base `Environment` imported once from compiled `.olean` modules. -/
 structure LiveEnv where
@@ -33,6 +29,54 @@ unsafe def initLiveEnvUnsafe (modules : Array Name) : IO LiveEnv := do
 @[implemented_by initLiveEnvUnsafe]
 opaque initLiveEnv (modules : Array Name) : IO LiveEnv
 
+/--
+Domain binding connecting a typed `Vessel α RootSpec S` to Lean's dynamic kernel gate.
+`Box` is a zero-parameter nominal wrapper around `VerifiedGen α RootSpec` so `evalConstCheck`
+verifies the exact nominal type before unboxing the runtime closure and metadata.
+-/
+structure LiveDomain (α : Type) (RootSpec : α → Prop) (Box : Type) where
+  openNamespace : String
+  implTypeExpr  : String
+  rootSpecExpr  : String
+  boxTypeName   : Name
+  boxTypeExpr   : String
+  boxCtorExpr   : String
+  unbox         : Box → VerifiedGen α RootSpec
+
+/--
+A source-level self-modification proposal submitted to a live `Vessel`.
+Separating `implSource` from `proofSource` makes it directly inspectable when:
+- two proposals share a byte-identical implementation while tightening `specExpr`, or
+- two proposals swap implementations while holding `specExpr` fixed.
+Optional `rawSource` overrides the standard `namespace Candidate` wrapper (used by adversarial
+gate tests such as `HostHarness` forgery).
+-/
+structure SourceProposal where
+  name        : String
+  specName    : String
+  specExpr    : String
+  implSource  : String
+  proofSource : String
+  rawSource   : Option String := none
+
+def SourceProposal.candidateSource (openNamespace : String) (p : SourceProposal) : String :=
+  match p.rawSource with
+  | some raw => raw
+  | none =>
+      s!"namespace Candidate\nopen {openNamespace}\n{p.implSource}\n{p.proofSource}\nend Candidate\n"
+
+/-- Result of running Lean's elaborator, kernel, and axiom auditor on a `SourceProposal`. -/
+inductive CheckResult (α : Type) where
+  | admitted (val : α) (axioms : Array Name)
+  | rejected (stage : String) (reason : String)
+
+/-- Outcome of a full live two-gate transition (`preBootGate` in Lean kernel + `shadowGate`). -/
+inductive LiveSwapOutcome where
+  | committed (genId : Nat) (axioms : Array Name)
+  | rejectedPreBoot (stage : String) (reason : String)
+  | rejectedShadow (reason : String)
+  deriving Repr, BEq, DecidableEq
+
 /-- Format error messages from a Lean `MessageLog`. -/
 def formatErrors (msgs : MessageLog) : IO String := do
   let mut parts : Array String := #[]
@@ -41,7 +85,45 @@ def formatErrors (msgs : MessageLog) : IO String := do
       parts := parts.push (← m.toString)
   return String.intercalate "\n" parts.toList
 
-/-- Audit a single constant: safe/non-unsafe, zero `sorryAx`/custom axioms, and no `@[extern]`/`@[implemented_by]` smuggling. -/
+/-- Guard against multiline / comment command injection in specification expressions. -/
+def validateSpecExpr (label s : String) : Except String Unit := do
+  let trimmed := s.trimAscii.toString
+  if trimmed.isEmpty then
+    throw s!"Empty {label} expression"
+  if trimmed.contains '\n' || trimmed.contains '\r' then
+    throw s!"Multi-line {label} expression is forbidden"
+  if (trimmed.splitOn "--").length > 1 || (trimmed.splitOn "/-").length > 1 then
+    throw s!"Comments in {label} expression are forbidden"
+  return ()
+
+/-- Audit every constant added between `prevEnv` and `env`: optional namespace confinement, no `unsafe`, `axiom`, `opaque`/`partial`, `@[implemented_by]`, `@[extern]`, or reserved name shadowing. -/
+def auditAddedConstants (prevEnv env : Environment) (reservedDecls : List Name)
+    (requiredPrefix : Option Name) (role : String) :
+    Except String Unit := do
+  for decl in reservedDecls do
+    if env.contains decl then
+      throw s!"{role} attempted to pre-define reserved harness declaration `{decl}`"
+  for (name, cinfo) in env.constants.map₂.toList do
+    if !prevEnv.contains name then
+      if let some pfx := requiredPrefix then
+        let userName := (Lean.privateToUserName? name).getD name
+        if !pfx.isPrefixOf userName then
+          throw s!"{role} added declaration `{name}` outside allowed namespace `{pfx}`"
+      if cinfo.isUnsafe then
+        throw s!"{role} introduced unsafe declaration `{name}`"
+      match cinfo with
+      | .axiomInfo _ =>
+          throw s!"{role} introduced forbidden custom axiom `{name}`"
+      | .opaqueInfo _ =>
+          throw s!"{role} introduced forbidden opaque/partial declaration `{name}`"
+      | _ => pure ()
+      if (Lean.Compiler.getImplementedBy? env name).isSome then
+        throw s!"{role} introduced forbidden `@[implemented_by]` on `{name}`"
+      if Lean.isExtern env name then
+        throw s!"{role} introduced forbidden `@[extern]` on `{name}`"
+  return ()
+
+/-- Audit a single constant's safety and transitive foundational axioms via `Lean.collectAxioms`. -/
 def auditConstant (env : Environment) (declName : Name) (requireSafeDef : Bool := false) :
     IO (Except String (Array Name)) := do
   let some cinfo := env.find? declName
@@ -52,9 +134,9 @@ def auditConstant (env : Environment) (declName : Name) (requireSafeDef : Bool :
     match cinfo with
     | .defnInfo di =>
         if di.safety != .safe then
-          return .error s!"Implementation `{declName}` must be total and safe (not partial/unsafe)"
+          return .error s!"Declaration `{declName}` must be total and safe (not partial/unsafe)"
     | _ =>
-        return .error s!"Implementation `{declName}` must be a computable `def`"
+        return .error s!"Declaration `{declName}` must be a computable `def`"
   let (axs, _) ← Core.CoreM.toIO (Lean.collectAxioms declName)
     { fileName := "<audit>", fileMap := default }
     { env := env }
@@ -63,69 +145,136 @@ def auditConstant (env : Environment) (declName : Name) (requireSafeDef : Bool :
       return .error s!"Forbidden axiom `{ax}` used by `{declName}`"
   return .ok axs
 
-/-- Check that no candidate-added constant uses `@[implemented_by]` or `@[extern]` smuggling. -/
-def auditCandidateConstants (baseEnv env : Environment) (reservedDecls : List Name) :
-    Except String Unit := do
-  for decl in reservedDecls do
-    if env.contains decl then
-      throw s!"Candidate attempted to pre-define reserved harness declaration `{decl}`"
-  for (name, cinfo) in env.constants.map₂.toList do
-    if !baseEnv.contains name then
-      if cinfo.isUnsafe then
-        throw s!"Candidate introduced unsafe declaration `{name}`"
-      match cinfo with
-      | .axiomInfo _ =>
-          throw s!"Candidate introduced forbidden custom axiom `{name}`"
-      | .opaqueInfo _ =>
-          throw s!"Candidate introduced forbidden opaque/partial declaration `{name}`"
-      | _ => pure ()
-      if (Lean.Compiler.getImplementedBy? env name).isSome then
-        throw s!"Candidate introduced forbidden `@[implemented_by]` on `{name}`"
-      if Lean.isExtern env name then
-        throw s!"Candidate introduced forbidden `@[extern]` on `{name}`"
-  return ()
+/-- Build the immutable host verification harness anchored to `prevSpecExpr` (from `v.active.specExpr`) and `rootSpecExpr`. -/
+def mkRatchetHarness {α : Type} {RootSpec : α → Prop} {Box : Type}
+    (domain : LiveDomain α RootSpec Box)
+    (genId : Nat) (prevSpecExpr : String) (prop : SourceProposal) : String :=
+  s!"
+namespace HostHarness
+open Theseus
+open {domain.openNamespace}
+
+abbrev RootSpec : {domain.implTypeExpr} → Prop := ({domain.rootSpecExpr})
+abbrev PrevSpec : {domain.implTypeExpr} → Prop := ({prevSpecExpr})
+abbrev NextSpec : {domain.implTypeExpr} → Prop := ({prop.specExpr})
+
+def proposal : RatchetProposal {domain.implTypeExpr} RootSpec PrevSpec := \{
+  name            := {reprStr prop.name}
+  specName        := {reprStr prop.specName}
+  specExpr        := {reprStr prop.specExpr}
+  nextSpec        := NextSpec
+  impl            := Candidate.impl
+  strengthensPrev := Candidate.strengthens
+  strengthensRoot := Candidate.next_implies_root
+  realizes        := Candidate.impl_satisfies_next
+}
+
+def nextGen : {domain.boxTypeExpr} := {domain.boxCtorExpr} \{
+  genId           := {genId}
+  name            := proposal.name
+  specName        := proposal.specName
+  specExpr        := proposal.specExpr
+  spec            := proposal.nextSpec
+  impl            := proposal.impl
+  strengthensRoot := proposal.strengthensRoot
+  realizes        := proposal.realizes
+}
+end HostHarness
+"
 
 /--
-Two-phase Lean-kernel `preBootGate`:
-1. Elaborates `candidateSource` in isolation on `live.baseEnv` (no `import` headers allowed),
-   rejecting any syntax/type error, `unsafe`, `@[extern]`, `@[implemented_by]`, or pre-definition
-   of reserved harness names (`HostHarness.*`).
-2. Elaborates the immutable `harnessSource` in a fresh root command scope on top of `env1`,
-   checking that the candidate satisfies all proof obligations in Lean's actual kernel.
-3. Audits transitive axioms of `implDecl` and every declaration in `proofDecls` via
-   `Lean.collectAxioms` (rejecting `sorryAx`, custom `axiom`, `Lean.ofReduceBool`, etc.).
-4. ONLY after steps 1–3 pass does it extract the executable closure via `evalConstCheck`.
+Two-phase Lean-kernel `preBootGate` returning a full `VerifiedGen α RootSpec`:
+1. Validates `prevSpecExpr`, `nextSpecExpr`, and `rootSpecExpr`.
+2. Elaborates `prop`'s candidate source in isolation on `live.baseEnv` (no `import` headers),
+   rejecting syntax/type errors, `unsafe`, `axiom`, `opaque`/`partial`, `@[implemented_by]`,
+   `@[extern]`, and reserved `HostHarness.*` forgery.
+3. Elaborates the immutable `HostHarness` anchored to `prevSpecExpr` (read from the active
+   `Vessel`!), checking `RatchetProposal` monotonicity, root anchoring, and realizability in
+   Lean's kernel, and constructing `HostHarness.nextGen : Box`.
+4. Audits all harness-added constants and checks transitive axioms of `HostHarness.proposal`
+   and `HostHarness.nextGen` via `Lean.collectAxioms`.
+5. ONLY after steps 1–4 succeed does it extract `HostHarness.nextGen` via `evalConstCheck`
+   and unbox it to `VerifiedGen α RootSpec`.
 -/
-unsafe def verifyAndLoadUnsafe (α : Type) (typeName : Name) (live : LiveEnv)
-    (candidateSource harnessSource : String)
-    (implDecl : Name) (proofDecls : List Name) : IO (CheckResult α) := do
-  let (env1, msgs1) ← Lean.Elab.process candidateSource live.baseEnv {} (some "candidate.lean")
+unsafe def verifyGenUnsafe {α : Type} {RootSpec : α → Prop} {Box : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
+    (genId : Nat) (prevSpecExpr : String) (prop : SourceProposal) :
+    IO (CheckResult (VerifiedGen α RootSpec)) := do
+  if let .error e := validateSpecExpr "rootSpec" domain.rootSpecExpr then
+    return .rejected "spec_validate" e
+  if let .error e := validateSpecExpr "prevSpec" prevSpecExpr then
+    return .rejected "spec_validate" e
+  if let .error e := validateSpecExpr "nextSpec" prop.specExpr then
+    return .rejected "spec_validate" e
+  let candSrc := prop.candidateSource domain.openNamespace
+  let reserved := [`HostHarness.RootSpec, `HostHarness.PrevSpec, `HostHarness.NextSpec,
+                   `HostHarness.proposal, `HostHarness.nextGen]
+  let (env1, msgs1) ← Lean.Elab.process candSrc live.baseEnv {} (some "candidate.lean")
   if msgs1.hasErrors then
     return .rejected "candidate_elab" (← formatErrors msgs1)
-  match auditCandidateConstants live.baseEnv env1 (implDecl :: proofDecls) with
+  match auditAddedConstants live.baseEnv env1 reserved (some `Candidate) "Candidate" with
   | .error e => return .rejected "candidate_audit" e
   | .ok () =>
-      let (env2, msgs2) ← Lean.Elab.process harnessSource env1 {} (some "harness.lean")
+      let harnessSrc := mkRatchetHarness domain genId prevSpecExpr prop
+      let (env2, msgs2) ← Lean.Elab.process harnessSrc env1 {} (some "harness.lean")
       if msgs2.hasErrors then
         return .rejected "harness_verify" (← formatErrors msgs2)
-      match ← auditConstant env2 implDecl (requireSafeDef := true) with
-      | .error e => return .rejected "axiom_audit" e
-      | .ok implAxioms =>
-          let mut allAxioms := implAxioms
-          for pDecl in proofDecls do
-            match ← auditConstant env2 pDecl (requireSafeDef := false) with
-            | .error e => return .rejected "axiom_audit" e
-            | .ok axs =>
-                for ax in axs do
-                  if !allAxioms.contains ax then
-                    allAxioms := allAxioms.push ax
-          match env2.evalConstCheck α {} typeName implDecl with
-          | .error e => return .rejected "eval_const" e
-          | .ok val  => return .admitted val allAxioms
+      match auditAddedConstants env1 env2 [] (some `HostHarness) "HostHarness" with
+      | .error e => return .rejected "harness_audit" e
+      | .ok () =>
+          match ← auditConstant env2 `HostHarness.proposal (requireSafeDef := true) with
+          | .error e => return .rejected "axiom_audit" e
+          | .ok propAxioms =>
+              match ← auditConstant env2 `HostHarness.nextGen (requireSafeDef := true) with
+              | .error e => return .rejected "axiom_audit" e
+              | .ok genAxioms =>
+                  let mut allAxioms := propAxioms
+                  for ax in genAxioms do
+                    if !allAxioms.contains ax then
+                      allAxioms := allAxioms.push ax
+                  match env2.evalConstCheck Box {} domain.boxTypeName `HostHarness.nextGen with
+                  | .error e => return .rejected "eval_const" e
+                  | .ok boxed => return .admitted (domain.unbox boxed) allAxioms
 
-@[implemented_by verifyAndLoadUnsafe]
-opaque verifyAndLoad (α : Type) (typeName : Name) (live : LiveEnv)
-    (candidateSource harnessSource : String)
-    (implDecl : Name) (proofDecls : List Name) : IO (CheckResult α)
+@[implemented_by verifyGenUnsafe]
+opaque verifyGen {α : Type} {RootSpec : α → Prop} {Box : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
+    (genId : Nat) (prevSpecExpr : String) (prop : SourceProposal) :
+    IO (CheckResult (VerifiedGen α RootSpec))
+
+/--
+Boot a live `Vessel` at Generation 0 by verifying `gen0Prop` against `domain.rootSpecExpr`
+in Lean's kernel and installing the extracted `VerifiedGen` as permanent `gen0` and `active`.
+-/
+def bootLive {α : Type} {RootSpec : α → Prop} {Box : Type} {S : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
+    (gen0Prop : SourceProposal) (initState : S) :
+    IO (Except String (Vessel α RootSpec S × Array Name)) := do
+  match ← verifyGen live domain 0 domain.rootSpecExpr gen0Prop with
+  | .rejected stage reason => return .error s!"Gen 0 boot rejected [{stage}]: {reason}"
+  | .admitted g0 axs => return .ok (Vessel.boot g0 initState, axs)
+
+/--
+End-to-end live two-gate evolution on a running `Vessel`:
+1. Reads `prevSpecExpr := v.active.specExpr` directly from the active `Vessel` (never from caller!).
+2. Runs Lean's kernel (`verifyGen`) BEFORE booting/executing the candidate (`preBootGate`).
+3. Only if kernel verification and axiom audit succeed does it pass the extracted `VerifiedGen`
+   to `v.installChecked` (`shadowGate` + atomic commit pushing `v.active` to `v.history`).
+-/
+def evolveLive {α : Type} {RootSpec : α → Prop} {Box : Type} {S : Type}
+    (live : LiveEnv) (domain : LiveDomain α RootSpec Box)
+    (v : Vessel α RootSpec S)
+    (prop : SourceProposal)
+    (shadowGate : α → Except String Unit) :
+    IO (Vessel α RootSpec S × LiveSwapOutcome) := do
+  match ← verifyGen live domain v.nextGenId v.active.specExpr prop with
+  | .rejected stage reason =>
+      return ({ v with nextGenId := v.nextGenId + 1 }, .rejectedPreBoot stage reason)
+  | .admitted candGen axs =>
+      let (v', outcome) := v.installChecked candGen shadowGate
+      match outcome with
+      | .committed gid      => return (v', .committed gid axs)
+      | .rejectedShadow msg => return (v', .rejectedShadow msg)
+      | .rejectedPreBoot s r => return (v', .rejectedPreBoot s r)
 
 end Theseus.LiveGate

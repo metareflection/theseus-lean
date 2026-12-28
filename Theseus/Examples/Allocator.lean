@@ -1,4 +1,5 @@
 import Theseus.Core
+import Theseus.LiveGate
 
 namespace Theseus.Examples.Allocator
 
@@ -469,6 +470,7 @@ def gen0Greedy : VerifiedGen AllocatorFn SpecP0 := {
   genId           := 0
   name            := "alloc-greedy"
   specName        := "P0:root"
+  specExpr        := "SpecP0"
   spec            := SpecP0
   impl            := greedyFn
   strengthensRoot := fun _ h => h
@@ -478,6 +480,7 @@ def gen0Greedy : VerifiedGen AllocatorFn SpecP0 := {
 def propEqualShareP0 : RatchetProposal AllocatorFn SpecP0 SpecP0 := {
   name            := "alloc-equal-share"
   specName        := "P0:root"
+  specExpr        := "SpecP0"
   nextSpec        := SpecP0
   impl            := equalShareFn
   strengthensPrev := fun _ h => h
@@ -488,6 +491,7 @@ def propEqualShareP0 : RatchetProposal AllocatorFn SpecP0 SpecP0 := {
 def propWaterFillP1 : RatchetProposal AllocatorFn SpecP0 SpecP0 := {
   name            := "alloc-water-fill"
   specName        := "P1:work-conserving"
+  specExpr        := "SpecP1"
   nextSpec        := SpecP1
   impl            := waterFillFn
   strengthensPrev := specP1_implies_p0
@@ -499,6 +503,7 @@ def propWaterFillP1 : RatchetProposal AllocatorFn SpecP0 SpecP0 := {
 def propWaterFillP2 : RatchetProposal AllocatorFn SpecP0 SpecP1 := {
   name            := "alloc-water-fill"
   specName        := "P2:work-conserving+maxmin-ef1"
+  specExpr        := "SpecP2"
   nextSpec        := SpecP2
   impl            := waterFillFn
   strengthensPrev := specP2_implies_p1
@@ -509,5 +514,19 @@ def propWaterFillP2 : RatchetProposal AllocatorFn SpecP0 SpecP1 := {
 /-- Anti-downgrade proof: no valid `P2 -> P1` strengthening exists (`greedy` satisfies `P1`, not `P2`). -/
 theorem no_p1_strengthens_p2 : ¬ (∀ f, SpecP1 f → SpecP2 f) :=
   fun h => greedy_fails_p2 (h greedyFn greedy_satisfies_p1)
+
+/-- Nominal zero-parameter wrapper enabling `LiveGate` extraction of a verified `AllocatorFn` generation. -/
+structure AllocVerifiedGen where
+  gen : VerifiedGen AllocatorFn SpecP0
+
+def allocDomain : LiveGate.LiveDomain AllocatorFn SpecP0 AllocVerifiedGen := {
+  openNamespace := "Theseus.Examples.Allocator"
+  implTypeExpr  := "AllocatorFn"
+  rootSpecExpr  := "SpecP0"
+  boxTypeName   := ``AllocVerifiedGen
+  boxTypeExpr   := "AllocVerifiedGen"
+  boxCtorExpr   := "AllocVerifiedGen.mk"
+  unbox         := AllocVerifiedGen.gen
+}
 
 end Theseus.Examples.Allocator

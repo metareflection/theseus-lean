@@ -1,4 +1,5 @@
 import Theseus.Core
+import Theseus.LiveGate
 
 namespace Theseus.Examples.NonInterference
 
@@ -753,5 +754,19 @@ theorem meta_trigger_leak :
     change [] :: [] :: (runOpenTrace (stepOpenState ⟨denyAllFn.run, PointwiseRoot, toComplete⟩ ms pg sg sPub []) ms pg sg [sMulti]).1 = [[], [], [10, 25]]
     rw [hstep2]
     rfl
+
+/-- Nominal zero-parameter wrapper enabling `LiveGate` extraction of a verified `QueryFn` generation. -/
+structure QueryVerifiedGen where
+  gen : VerifiedGen QueryFn SpecP0
+
+def queryDomain : LiveGate.LiveDomain QueryFn SpecP0 QueryVerifiedGen := {
+  openNamespace := "Theseus.Examples.NonInterference"
+  implTypeExpr  := "QueryFn"
+  rootSpecExpr  := "SpecP0"
+  boxTypeName   := ``QueryVerifiedGen
+  boxTypeExpr   := "QueryVerifiedGen"
+  boxCtorExpr   := "QueryVerifiedGen.mk"
+  unbox         := QueryVerifiedGen.gen
+}
 
 end Theseus.Examples.NonInterference
