@@ -51,11 +51,22 @@ structure RatchetProposal (α : Type u) (PrevSpec : α → Prop) where
   strengthensPrev : ∀ x, nextSpec x → PrevSpec x
   realizes        : nextSpec impl
 
-structure Live (α : Type u) (RootSpec : α → Prop) (S : Type v) where
+/--
+Pure functional Vessel holding:
+- `active`: currently serving verified generation (determines BOTH runtime execution and next `PrevSpec`)
+- `sessionState`: durable session state preserved across swaps and rollbacks
+-/
+structure Vessel (α : Type u) (RootSpec : α → Prop) (S : Type v) where
   active       : VerifiedGen α RootSpec
   sessionState : S
+  cursor       : Option Nat := none
 
-namespace Live
+namespace Vessel
+
+/-- Boot a Vessel at Generation 0 with initial durable session state. -/
+def boot {α : Type u} {RootSpec : α → Prop} {S : Type v}
+    (g0 : VerifiedGen α RootSpec) (initState : S) : Vessel α RootSpec S :=
+  { active := g0, sessionState := initState }
 
 /--
 Two-gate admission:
@@ -65,9 +76,9 @@ Two-gate admission:
 - Gate 2 (`shadowGate`): empirical predicate run on `prop.impl` without mutating `v.sessionState`.
 -/
 def evolve {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Live α RootSpec S)
+    (v : Vessel α RootSpec S)
     (prop : RatchetProposal α v.active.spec)
-    (shadowGate : α → Except String Unit) : Live α RootSpec S × SwapOutcome :=
+    (shadowGate : α → Except String Unit) : Vessel α RootSpec S × SwapOutcome :=
   match shadowGate prop.impl with
   | .error msg =>
       (v, .rejectedShadow msg)
@@ -81,16 +92,16 @@ def evolve {α : Type u} {RootSpec : α → Prop} {S : Type v}
         strengthensRoot := fun x hx => v.active.strengthensRoot x (prop.strengthensPrev x hx)
         realizes        := prop.realizes
       }
-      ({ v with active := cand }, .committed)
+      ({ v with active := cand, cursor := none }, .committed)
 
 /-- Law 1 (Root Preservation): Active implementation always satisfies immutable `RootSpec`. -/
 theorem active_satisfies_root {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Live α RootSpec S) : RootSpec v.active.impl :=
+    (v : Vessel α RootSpec S) : RootSpec v.active.impl :=
   v.active.satisfiesRoot
 
 /-- Law 2 (Monotone Specification Ratchet): Any committed `evolve` strengthens the active spec. -/
 theorem evolve_monotone {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Live α RootSpec S)
+    (v : Vessel α RootSpec S)
     (prop : RatchetProposal α v.active.spec)
     (shadowGate : α → Except String Unit) :
     ∀ x, (v.evolve prop shadowGate).1.active.spec x → v.active.spec x := by
@@ -101,12 +112,22 @@ theorem evolve_monotone {α : Type u} {RootSpec : α → Prop} {S : Type v}
 
 /-- Law 3 (Shadow Isolation): Live session state is untouched by `evolve`. -/
 theorem evolve_preserves_session {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Live α RootSpec S)
+    (v : Vessel α RootSpec S)
     (prop : RatchetProposal α v.active.spec)
     (shadowGate : α → Except String Unit) :
     (v.evolve prop shadowGate).1.sessionState = v.sessionState := by
   unfold evolve
   cases shadowGate prop.impl <;> rfl
 
-end Live
+def restore {α : Type u} {RootSpec : α → Prop} {S : Type v}
+    (v : Vessel α RootSpec S) (g : VerifiedGen α RootSpec) (c : Option Nat) : Vessel α RootSpec S :=
+  { v with active := g, cursor := c }
+
+theorem restore_preserves_root_and_session {α : Type u} {RootSpec : α → Prop} {S : Type v}
+    (v : Vessel α RootSpec S) (g : VerifiedGen α RootSpec) (c : Option Nat) :
+    RootSpec (v.restore g c).active.impl ∧ (v.restore g c).sessionState = v.sessionState ∧
+    (v.restore g c).active = g ∧ (v.restore g c).cursor = c :=
+  ⟨g.satisfiesRoot, rfl, rfl, rfl⟩
+
+end Vessel
 end Theseus

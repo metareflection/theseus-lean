@@ -7,7 +7,7 @@ open Theseus
 open Theseus.Examples.NonInterference
 open Theseus.Examples.Observational
 
-attribute [local simp] Live.evolve
+attribute [local simp] Vessel.evolve
 
 -- =========================================================================
 -- 1. Bridging `Core.Vessel` to Dynamic Reflection (`DynamicProposal`, `tryEvolve`)
@@ -483,15 +483,17 @@ theorem traceObsEq_trans {obsEq : ObsEq} (htrans : ObsTransitive obsEq)
 /--
 Rollback causality at the contextual-equivalence level:
 ratcheting `vesselP2Pad8 → vesselP3Pad8` leaves the `P2` contextual class; calling
-`Core.Vessel.rollback` restores `vesselP2Pad8.active`, returning to the `P2` contextual
+`Core.Vessel.restore` restores `vesselP2Pad8.active`, returning to the `P2` contextual
 class (equivalent to `vesselP2Pad8`, distinct from `vesselP3Pad8`).
 -/
 theorem rollback_restores_p2_contextual_class :
-    vesselP3Pad8.rollback.active = vesselP2Pad8.active ∧
-    ContextuallyEquiv ObsCostEq AllContexts costShadowGate vesselP3Pad8.rollback vesselP2Pad8 ∧
-    ¬ ContextuallyEquiv ObsCostEq AllContexts costShadowGate vesselP3Pad8.rollback vesselP3Pad8 := by
-  have hrb : vesselP3Pad8.rollback.active = vesselP2Pad8.active :=
-    Vessel.rollback_after_commit vesselP2Pad8 propPad8P3 costShadowGate rfl
+    (vesselP3Pad8.restore vesselP2Pad8.active none).active = vesselP2Pad8.active ∧
+    ContextuallyEquiv ObsCostEq AllContexts costShadowGate
+      (vesselP3Pad8.restore vesselP2Pad8.active none) vesselP2Pad8 ∧
+    ¬ ContextuallyEquiv ObsCostEq AllContexts costShadowGate
+      (vesselP3Pad8.restore vesselP2Pad8.active none) vesselP3Pad8 := by
+  have hrb : (vesselP3Pad8.restore vesselP2Pad8.active none).active = vesselP2Pad8.active :=
+    rfl
   refine ⟨hrb, ?_, ?_⟩
   · exact same_active_contextually_equiv costShadowGate
       ⟨congrArg VerifiedGen.impl hrb, congrArg VerifiedGen.spec hrb⟩

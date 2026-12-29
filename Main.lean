@@ -158,8 +158,8 @@ theorem impl_satisfies_next : LocalSpec impl := equalShare_satisfies_p0
     let (v', tag) ← expectRejectPreBoot label expectedStage
       (← evolveLive live allocDomain v prop fairnessShadowGate)
     v := v'
-    assertEq s!"{label} keeps gen0 name" v.active.name v.gen0.name
-    assertEq s!"{label} keeps gen0 spec" v.active.specExpr v.gen0.specExpr
+    assertEq s!"{label} keeps gen0 name" v.active.name v0.active.name
+    assertEq s!"{label} keeps gen0 spec" v.active.specExpr v0.active.specExpr
     IO.println s!"  - {label}: rejected {tag}"
 
 -- =========================================================================
@@ -184,8 +184,8 @@ theorem impl_satisfies_next : SpecP0 impl := zeros_satisfies_p0
   }
   let v0 ← expectRejectShadow "zeros fails fairnessShadowGate"
     (← evolveLive live allocDomain v0 zerosProp fairnessShadowGate)
-  assertEq "zeros shadow rejection keeps gen0 name" v0.active.name v0.gen0.name
-  assertEq "zeros shadow rejection keeps gen0 spec" v0.active.specExpr v0.gen0.specExpr
+  assertEq "zeros shadow rejection keeps gen0 name" v0.active.name "alloc-greedy"
+  assertEq "zeros shadow rejection keeps gen0 spec" v0.active.specExpr "SpecP0"
 
   -- Pre-boot rejection: `hybrid` passes all 3 probes, rejected by Lean kernel
   let hybridProp : SourceProposal := {
@@ -250,7 +250,7 @@ theorem impl_satisfies_next : SpecP1 impl := waterFill_satisfies_p1
     (← evolveLive live allocDomain v3 wfP1Downgrade fairnessShadowGate)
 
   -- Actual rollback restores `SpecP1`, making `wfP1Downgrade` admissible again while preserving session
-  let vRb := v3.rollback
+  let vRb ← restoreLive live allocDomain v3 v2.cursor fairnessShadowGate
   assertEq "rollback restores SpecP1" vRb.active.specExpr "SpecP1"
   assertEq "rollback preserves sessionState" vRb.sessionState 1
   let vRe ← expectCommit "post-rollback P1 re-admitted"
@@ -362,7 +362,7 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
   }
   let (v3, rDownNi) ← expectRejectPreBoot "NI P2 -> P1 downgrade" "harness_verify"
     (← evolveLive live queryDomain v3 firstSameP1Prop utilityShadowGate)
-  let vRb := v3.rollback.rollback
+  let vRb ← restoreLive live queryDomain v3 v1.cursor utilityShadowGate
   assertEq "NI rollback restored SpecP1" vRb.active.specExpr "SpecP1"
   let vRe ← expectCommit "post-rollback firstMatch re-admitted"
     (← evolveLive live queryDomain vRb firstSameP1Prop utilityShadowGate)
@@ -403,7 +403,19 @@ private def attachSnapshots (live : LiveEnv) (path : String) : IO LiveEnv := do
   return { live with
     onAccept := some fun json => do
       let payload := json.compress
-      db exec! "INSERT INTO snapshots (seq, payload) VALUES (NULL, {payload})" }
+      let ids ← (← db query!"INSERT INTO snapshots (seq, payload) VALUES (NULL, {payload}) RETURNING seq" as Int64).toArray
+      let #[seq] := ids | throw <| IO.userError "Snapshot insert returned no row id"
+      return seq.toInt.toNat
+    lineage := some fun target => do
+      let target := Int64.ofNat target
+      let rows ← (← db query!"WITH RECURSIVE chain(seq, parent, payload) AS (
+          SELECT seq, json_extract(payload, '$.parent'), payload
+          FROM snapshots WHERE seq = {target}
+          UNION ALL
+          SELECT s.seq, json_extract(s.payload, '$.parent'), s.payload
+          FROM snapshots s JOIN chain c ON s.seq = c.parent AND s.seq < c.seq
+        ) SELECT payload FROM chain ORDER BY seq" as String).toArray
+      rows.mapM fun s => IO.ofExcept (Lean.Json.parse s) }
 
 def runDemo (p : Parsed) : IO UInt32 := do
   let live ← initLiveEnv #[
@@ -413,9 +425,9 @@ def runDemo (p : Parsed) : IO UInt32 := do
     `Theseus.Examples.NonInterference,
     `Theseus.Examples.Observational
   ]
-  let live ← match p.flag? "snapshots" with
-    | some flag => attachSnapshots live (flag.as! String)
-    | none => pure live
+  let live ← attachSnapshots live <| match p.flag? "snapshots" with
+    | some flag => flag.as! String
+    | none => ":memory:"
   runGateSecurityAudit live
   runAllocatorDemo live
   runNonInterferenceDemo live

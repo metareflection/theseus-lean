@@ -22,10 +22,16 @@ private def theseus (db : FilePath) : IO IO.Process.SpawnArgs :=
 
 private def fetchRows (db : FilePath) (existing : Array Row := #[]) : IO (Array Row) := do
   let conn ← SQLite.open db.toString
-  let rows ← (← conn query!"SELECT seq, created_at, payload FROM snapshots ORDER BY seq" as Row).toArray
+  let rows ← (← conn query!"SELECT seq, created_at, json_remove(payload, '$.parent') FROM snapshots ORDER BY seq" as Row).toArray
   let clocks ← (← conn query!"SELECT seq FROM sqlite_sequence WHERE name = 'snapshots'" as Int64).toArray
   let tsOk ← (← conn query!"SELECT COUNT(*) FROM snapshots WHERE strftime('%Y-%m-%dT%H:%M:%fZ', created_at) = created_at"
     as Int64).toArray
+  let bad ← (← conn query!"SELECT COUNT(*) FROM snapshots s
+      LEFT JOIN snapshots p ON p.seq = json_extract(s.payload, '$.parent')
+      WHERE (json_extract(s.payload, '$.event') = 'boot') != (p.seq IS NULL)
+        OR json_extract(s.payload, '$.parent') >= s.seq
+        OR json_extract(s.payload, '$.prevSpecExpr') IS NOT json_extract(p.payload, '$.specExpr')" as Int64).toArray
+  check (bad == #[0]) "bad parent links"
   let n := Int64.ofNat rows.size
   check (clocks == #[n] && tsOk == #[n]) s!"clock/timestamp mismatch: {clocks}, {tsOk} vs {n}"
   check (rows.map (·.1) == (Array.range rows.size).map (fun i => Int64.ofNat (i + 1))) "non-contiguous seq"
@@ -63,6 +69,15 @@ private def testFailedSwapRollsBack (db : FilePath) (baseBytes : ByteArray) (bas
   check (!added.isEmpty && added == payloads (base.extract 0 added.size)) "post-failure prefix mismatch"
   check (!(← added.mapM parseSnapshot).any (·.name == "alloc-equal-share")) "failed snapshot recorded"
 
+private def testTamperedSnapshotRejected (db : FilePath) (baseBytes : ByteArray) : IO Unit := do
+  IO.FS.writeBinFile db baseBytes
+  (← SQLite.open db.toString).exec <|
+    "CREATE TRIGGER tamper AFTER INSERT ON snapshots WHEN NEW.payload LIKE '%\"alloc-water-fill-p1\"%' " ++
+    "BEGIN UPDATE snapshots SET payload = replace(payload, 'waterFill_satisfies_p1', 'sorry') WHERE seq = NEW.seq; END"
+  let out ← IO.Process.output (← theseus db)
+  check (out.exitCode != 0 && out.stderr.contains "axiom_audit" && !out.stdout.contains "ratchet P0->P1->P2")
+    s!"tampered snapshot restored (exit={out.exitCode})"
+
 private def testLegacySchemaRejected (db : FilePath) : IO Unit := do
   (← SQLite.open db.toString).exec "CREATE TABLE snapshots (created_at TEXT, payload TEXT)"
   let before ← IO.FS.readBinFile db
@@ -80,3 +95,4 @@ def main : IO Unit :=
     run "test_concurrent_writers" (testConcurrentWriters (dir / "concurrent.db") base)
     run "test_failed_swap_rolls_back" (testFailedSwapRollsBack (dir / "fail.db") baseBytes base)
     run "test_legacy_schema_rejected" (testLegacySchemaRejected (dir / "legacy.db"))
+    run "test_tampered_snapshot_rejected" (testTamperedSnapshotRejected (dir / "tamper.db") baseBytes)
