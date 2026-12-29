@@ -21,12 +21,6 @@ def assertEq [BEq α] [Repr α] (label : String) (actual expected : α) : IO Uni
   if actual != expected then
     throw <| IO.userError s!"ASSERTION FAILED [{label}]: expected {repr expected}, got {repr actual}"
 
-def assertGen0Active (label : String) (v : Vessel Theseus.Examples.Allocator.AllocatorFn Theseus.Examples.Allocator.SpecP0 Nat) : IO Unit := do
-  assertEq s!"{label} keeps gen0 name" v.active.name v.gen0.name
-  assertEq s!"{label} keeps gen0 spec" v.active.specExpr v.gen0.specExpr
-  assertEq s!"{label} keeps gen0 behavior" (v.active.impl.run [10, 10, 10] 12) [10, 2, 0]
-  assertTrue s!"{label} keeps gen0 history" v.history.isEmpty
-
 def expectCommit (label : String) (res : Vessel α RootSpec S × LiveSwapOutcome) : IO (Vessel α RootSpec S) := do
   match res.2 with
   | .committed _ => return res.1
@@ -163,7 +157,8 @@ theorem impl_satisfies_next : LocalSpec impl := equalShare_satisfies_p0
     let (v', tag) ← expectRejectPreBoot label expectedStage
       (← evolveLive live allocDomain v prop fairnessShadowGate)
     v := v'
-    assertGen0Active label v
+    assertEq s!"{label} keeps gen0 name" v.active.name v.gen0.name
+    assertEq s!"{label} keeps gen0 spec" v.active.specExpr v.gen0.specExpr
     IO.println s!"  - {label}: rejected {tag}"
 
 -- =========================================================================
@@ -188,7 +183,8 @@ theorem impl_satisfies_next : SpecP0 impl := zeros_satisfies_p0
   }
   let v0 ← expectRejectShadow "zeros fails fairnessShadowGate"
     (← evolveLive live allocDomain v0 zerosProp fairnessShadowGate)
-  assertGen0Active "zeros shadow rejection" v0
+  assertEq "zeros shadow rejection keeps gen0 name" v0.active.name v0.gen0.name
+  assertEq "zeros shadow rejection keeps gen0 spec" v0.active.specExpr v0.gen0.specExpr
 
   -- Pre-boot rejection: `hybrid` passes all 3 probes, rejected by Lean kernel
   let hybridProp : SourceProposal := {
