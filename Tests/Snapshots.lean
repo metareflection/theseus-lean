@@ -2,6 +2,9 @@ import Lean.Data.Json
 import Lean.Elab.Deriving.FromToJson
 import SQLite
 
+open System (FilePath)
+abbrev Row := Int64 × String × String
+
 structure Snapshot where
   event : String
   name : String
@@ -10,90 +13,70 @@ structure Snapshot where
   source : String
   deriving Lean.FromJson
 
-private def check (cond : Bool) (msg : String) : IO Unit :=
-  if cond then pure () else throw (IO.userError msg)
+private def check (ok : Bool) (msg : String) : IO Unit := if ok then pure () else throw (IO.userError msg)
+private def parseSnapshot (s : String) : IO Snapshot := IO.ofExcept (Lean.Json.parse s >>= Lean.fromJson?)
+private def payloads (rows : Array Row) : Array String := rows.map (·.2.2)
 
-def main : IO Unit := do
-  let bin := (← IO.appDir) / "theseus"
-  let parse (s : String) : IO Snapshot := IO.ofExcept (Lean.Json.parse s >>= Lean.fromJson?)
-  let theseus (db : System.FilePath) (checkExit : Bool := true) := do
-    let out ← IO.Process.output { cmd := bin.toString, args := #["--snapshots", db.toString] }
-    if checkExit then check (out.exitCode == 0) s!"theseus failed ({out.exitCode}): {out.stderr}"
-    return out
-  let fetchRows (db : System.FilePath) (existing : Array (Int64 × String × String) := #[]) := do
-    let conn ← SQLite.open db.toString
-    let rows ← (← conn query!"SELECT seq, created_at, payload FROM snapshots ORDER BY seq"
-      as (Int64 × String × String)).toArray
-    let clocks ← (← conn query!"SELECT seq FROM sqlite_sequence WHERE name = 'snapshots'" as Int64).toArray
-    let badTs ← (← conn query!"SELECT COUNT(*) FROM snapshots WHERE created_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', created_at) IS NOT created_at" as Int64).toArray
-    check (clocks == #[Int64.ofNat rows.size]) s!"clock mismatch: {clocks} vs {rows.size}"
-    check (rows.map (·.1) == (Array.range rows.size).map (fun i => Int64.ofNat (i + 1))) "non-contiguous snapshot seq"
-    check (badTs == #[0]) s!"invalid snapshot timestamps: {badTs}"
-    check (rows.size >= existing.size && rows.extract 0 existing.size == existing) "existing snapshot rows changed"
-    return rows.extract existing.size rows.size
+private def theseus (db : FilePath) : IO IO.Process.SpawnArgs :=
+  return { cmd := ((← IO.appDir) / "theseus").toString, args := #["--snapshots", db.toString] }
 
+private def fetchRows (db : FilePath) (existing : Array Row := #[]) : IO (Array Row) := do
+  let conn ← SQLite.open db.toString
+  let rows ← (← conn query!"SELECT seq, created_at, payload FROM snapshots ORDER BY seq" as Row).toArray
+  let clocks ← (← conn query!"SELECT seq FROM sqlite_sequence WHERE name = 'snapshots'" as Int64).toArray
+  let tsOk ← (← conn query!"SELECT COUNT(*) FROM snapshots WHERE strftime('%Y-%m-%dT%H:%M:%fZ', created_at) = created_at"
+    as Int64).toArray
+  let n := Int64.ofNat rows.size
+  check (clocks == #[n] && tsOk == #[n]) s!"clock/timestamp mismatch: {clocks}, {tsOk} vs {n}"
+  check (rows.map (·.1) == (Array.range rows.size).map (fun i => Int64.ofNat (i + 1))) "non-contiguous seq"
+  check (rows.size >= existing.size && rows.extract 0 existing.size == existing) "existing rows changed"
+  return rows.extract existing.size rows.size
+
+private def testSnapshotEvents (base : Array Row) : IO Unit := do
+  let snaps ← (payloads base).mapM parseSnapshot
+  let key (s : Snapshot) := (s.event, s.name, s.prevSpecExpr, s.specExpr)
+  check (snaps.any fun s => key s == ("boot", "alloc-greedy", none, "SpecP0") && s.source.contains "greedyFn")
+    "bad boot snapshot"
+  check (snaps.any (key · == ("evolve", "alloc-water-fill-p2", some "SpecP1", "SpecP2"))) "missing evolve"
+  check (!snaps.any fun s => s.name == "alloc-hybrid" || s.name == "alloc-zeros") "rejected recorded"
+  let down := snaps.filter (·.name == "alloc-water-fill-p1-down")
+  check (down.map (fun s => (s.prevSpecExpr, s.specExpr)) == #[(some "SpecP1", "SpecP1")]) "bad downgrade"
+
+private def testRerunAppends (db : FilePath) (baseBytes : ByteArray) (base : Array Row) : IO Unit := do
+  IO.FS.writeBinFile db baseBytes
+  check (payloads (← IO.Process.run (← theseus db) *> fetchRows db base) == payloads base) "rerun mismatch"
+
+private def testConcurrentWriters (db : FilePath) (base : Array Row) : IO Unit := do
+  let args ← theseus db
+  let tasks ← #[(), ()].mapM fun _ => IO.asTask (prio := .dedicated) (IO.Process.run args)
+  for r in (← tasks.mapM (IO.wait ·)) do discard <| IO.ofExcept r
+  check ((payloads (← fetchRows db)).qsort == (payloads base ++ payloads base).qsort) "concurrent mismatch"
+
+private def testFailedSwapRollsBack (db : FilePath) (baseBytes : ByteArray) (base : Array Row) : IO Unit := do
+  IO.FS.writeBinFile db baseBytes
+  (← SQLite.open db.toString).exec <|
+    "CREATE TRIGGER fail_swap BEFORE INSERT ON snapshots WHEN NEW.payload LIKE '%\"alloc-equal-share\"%' " ++
+    "BEGIN SELECT RAISE(ABORT, 'injected snapshot failure'); END"
+  let out ← IO.Process.output (← theseus db)
+  check (out.exitCode != 0 && !out.stdout.contains "equalShare (P0):") s!"swap not rolled back (exit={out.exitCode})"
+  let added := payloads (← fetchRows db base)
+  check (!added.isEmpty && added == payloads (base.extract 0 added.size)) "post-failure prefix mismatch"
+  check (!(← added.mapM parseSnapshot).any (·.name == "alloc-equal-share")) "failed snapshot recorded"
+
+private def testLegacySchemaRejected (db : FilePath) : IO Unit := do
+  (← SQLite.open db.toString).exec "CREATE TABLE snapshots (created_at TEXT, payload TEXT)"
+  let before ← IO.FS.readBinFile db
+  check ((← IO.Process.output (← theseus db)).exitCode != 0) "legacy schema not rejected"
+  check ((← IO.FS.readBinFile db) == before) "legacy database was modified"
+
+def main : IO Unit :=
   IO.FS.withTempDir fun dir => do
     let baseDb := dir / "baseline.db"
-    let _ ← theseus baseDb
-    let baseRows ← fetchRows baseDb
-    let basePayloads := baseRows.map (·.2.2)
-
-    do
-      let snaps ← basePayloads.mapM parse
-      let some boot := snaps.find? fun s =>
-          s.event == "boot" && s.name == "alloc-greedy" && s.prevSpecExpr.isNone && s.specExpr == "SpecP0"
-        | throw (IO.userError "missing boot snapshot for alloc-greedy")
-      check (boot.source.contains "greedyFn") "boot snapshot missing greedyFn source"
-      check (snaps.any fun s =>
-          s.event == "evolve" && s.name == "alloc-water-fill-p2" &&
-          s.prevSpecExpr == some "SpecP1" && s.specExpr == "SpecP2")
-        "missing evolve snapshot for alloc-water-fill-p2"
-      check (!snaps.any fun s => s.name == "alloc-hybrid" || s.name == "alloc-zeros") "rejected candidates recorded"
-      let down := snaps.filter (·.name == "alloc-water-fill-p1-down")
-      check (down.map (fun s => (s.prevSpecExpr, s.specExpr)) == #[(some "SpecP1", "SpecP1")])
-        "unexpected alloc-water-fill-p1-down snapshots"
-      IO.println "PASS test_snapshot_events"
-
-    do
-      let copy := dir / "rerun.db"
-      IO.FS.writeBinFile copy (← IO.FS.readBinFile baseDb)
-      let _ ← theseus copy
-      check ((← fetchRows copy baseRows).map (·.2.2) == basePayloads) "rerun payloads mismatch"
-      IO.println "PASS test_rerun_appends"
-
-    do
-      let db := dir / "concurrent.db"
-      let t1 ← IO.asTask (prio := .dedicated) (theseus db)
-      let t2 ← IO.asTask (prio := .dedicated) (theseus db)
-      let (r1, r2) := (← IO.wait t1, ← IO.wait t2)
-      let _ ← IO.ofExcept r1
-      let _ ← IO.ofExcept r2
-      check (((← fetchRows db).map (·.2.2)).qsort == (basePayloads ++ basePayloads).qsort)
-        "concurrent writer payloads mismatch"
-      IO.println "PASS test_concurrent_writers"
-
-    do
-      let copy := dir / "fail.db"
-      IO.FS.writeBinFile copy (← IO.FS.readBinFile baseDb)
-      (← SQLite.open copy.toString).exec <|
-        "CREATE TRIGGER fail_swap BEFORE INSERT ON snapshots " ++
-        "WHEN NEW.payload LIKE '%\"alloc-equal-share\"%' " ++
-        "BEGIN SELECT RAISE(ABORT, 'injected snapshot failure'); END"
-      let out ← theseus copy (checkExit := false)
-      check (out.exitCode != 0) "expected non-zero exit on injected failure"
-      check (!out.stdout.contains "equalShare (P0):") "failed candidate was installed"
-      let added := (← fetchRows copy baseRows).map (·.2.2)
-      check (!added.isEmpty && added == basePayloads.extract 0 added.size)
-        "post-failure rows did not match baseline prefix"
-      let snaps ← added.mapM parse
-      check (!snaps.any (·.name == "alloc-equal-share")) "failed snapshot alloc-equal-share was recorded"
-      IO.println "PASS test_failed_swap_rolls_back"
-
-    do
-      let db := dir / "legacy.db"
-      (← SQLite.open db.toString).exec "CREATE TABLE snapshots (created_at TEXT, payload TEXT)"
-      let before ← IO.FS.readBinFile db
-      let out ← theseus db (checkExit := false)
-      check (out.exitCode != 0) "expected non-zero exit on legacy schema"
-      check ((← IO.FS.readBinFile db) == before) "legacy database was modified"
-      IO.println "PASS test_legacy_schema_rejected"
+    let base ← IO.Process.run (← theseus baseDb) *> fetchRows baseDb
+    let baseBytes ← IO.FS.readBinFile baseDb
+    let run (name : String) (act : IO Unit) : IO Unit := act *> IO.println s!"PASS {name}"
+    run "test_snapshot_events" (testSnapshotEvents base)
+    run "test_rerun_appends" (testRerunAppends (dir / "rerun.db") baseBytes base)
+    run "test_concurrent_writers" (testConcurrentWriters (dir / "concurrent.db") base)
+    run "test_failed_swap_rolls_back" (testFailedSwapRollsBack (dir / "fail.db") baseBytes base)
+    run "test_legacy_schema_rejected" (testLegacySchemaRejected (dir / "legacy.db"))
