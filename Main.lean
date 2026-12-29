@@ -1,5 +1,5 @@
 import Theseus
-import Theseus.Snapshot.SQLite
+import SQLite.Interpolation
 import Cli
 
 open Cli
@@ -395,6 +395,16 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
   assertEq "verified NI composition" safeA safeB
   IO.println s!"  - reflective trace checks:  trigger leak {leakA.outs} vs {leakB.outs}; veto paradox {vetoA.outs} vs {vetoB.outs}; composed NI {safeA.outs}"
 
+private def attachSnapshots (live : LiveEnv) (path : String) : IO LiveEnv := do
+  if path.isEmpty then throw <| IO.userError "Usage: theseus [--snapshots PATH]"
+  let db ← SQLite.open path
+  db.exec "PRAGMA busy_timeout = 5000"
+  db.exec "CREATE TABLE IF NOT EXISTS snapshots (seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), payload TEXT NOT NULL)"
+  return { live with
+    onAccept := some fun json => do
+      let payload := json.compress
+      db exec! "INSERT INTO snapshots (seq, payload) VALUES (NULL, {payload})" }
+
 def runDemo (p : Parsed) : IO UInt32 := do
   let live ← initLiveEnv #[
     `Theseus.Core,
@@ -404,7 +414,7 @@ def runDemo (p : Parsed) : IO UInt32 := do
     `Theseus.Examples.Observational
   ]
   let live ← match p.flag? "snapshots" with
-    | some flag => Theseus.Snapshot.attach live (flag.as! String)
+    | some flag => attachSnapshots live (flag.as! String)
     | none => pure live
   runGateSecurityAudit live
   runAllocatorDemo live
