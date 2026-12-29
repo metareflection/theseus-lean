@@ -12,7 +12,9 @@ def allowedAxioms : Array Name :=
 /-- Cached base `Environment` imported once from compiled `.olean` modules. -/
 structure LiveEnv where
   baseEnv : Environment
+  /-- Stores a snapshot and returns its ID -/
   insertSnapshot : Option (Json → IO Nat) := none
+  /-- Loads snapshot and ancestors, oldest first -/
   loadSnapshotChain : Option (Nat → IO (Array Json)) := none
 
 /-- Initialize `.olean` search path and import `modules` once for repeated fast live checks. -/
@@ -320,14 +322,23 @@ opaque verifyProposalFor {α : Type} {RootSpec : α → Prop} {GenBox PropBox : 
     IO (CheckResult (RatchetProposal α active.spec))
 
 structure SnapshotRecord where
+  /-- boot for first generation, evolve afterward -/
   event         : String
+  /-- Generation name -/
   name          : String
+  /-- Namespace opened around source -/
   openNamespace : String
+  /-- Lean expression of the root spec -/
   rootSpecExpr  : String
+  /-- Lean expression of previous spec, none at boot -/
   prevSpecExpr  : Option String
+  /-- Display name of current spec -/
   specName      : String
+  /-- Lean expression of current spec -/
   specExpr      : String
+  /-- Parent snapshot ID, none at boot -/
   parent        : Option Nat
+  /-- Lean implementation and proofs -/
   source        : String
   deriving ToJson, FromJson
 
