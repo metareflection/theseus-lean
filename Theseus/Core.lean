@@ -57,9 +57,9 @@ Pure functional Vessel holding:
 - `sessionState`: durable session state preserved across swaps and rollbacks
 -/
 structure Vessel (α : Type u) (RootSpec : α → Prop) (S : Type v) where
-  active       : VerifiedGen α RootSpec
-  sessionState : S
-  cursor       : Option Nat := none
+  active           : VerifiedGen α RootSpec
+  sessionState     : S
+  activeSnapshotId : Option Nat := none
 
 namespace Vessel
 
@@ -92,7 +92,7 @@ def evolve {α : Type u} {RootSpec : α → Prop} {S : Type v}
         strengthensRoot := fun x hx => v.active.strengthensRoot x (prop.strengthensPrev x hx)
         realizes        := prop.realizes
       }
-      ({ v with active := cand, cursor := none }, .committed)
+      ({ v with active := cand, activeSnapshotId := none }, .committed)
 
 /-- Law 1 (Root Preservation): Active implementation always satisfies immutable `RootSpec`. -/
 theorem active_satisfies_root {α : Type u} {RootSpec : α → Prop} {S : Type v}
@@ -120,14 +120,17 @@ theorem evolve_preserves_session {α : Type u} {RootSpec : α → Prop} {S : Typ
   cases shadowGate prop.impl <;> rfl
 
 def restore {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Vessel α RootSpec S) (g : VerifiedGen α RootSpec) (c : Option Nat) : Vessel α RootSpec S :=
-  { v with active := g, cursor := c }
+    (v : Vessel α RootSpec S) (gen : VerifiedGen α RootSpec) (snapshotId : Option Nat) :
+    Vessel α RootSpec S :=
+  { v with active := gen, activeSnapshotId := snapshotId }
 
-theorem restore_preserves_root_and_session {α : Type u} {RootSpec : α → Prop} {S : Type v}
-    (v : Vessel α RootSpec S) (g : VerifiedGen α RootSpec) (c : Option Nat) :
-    RootSpec (v.restore g c).active.impl ∧ (v.restore g c).sessionState = v.sessionState ∧
-    (v.restore g c).active = g ∧ (v.restore g c).cursor = c :=
-  ⟨g.satisfiesRoot, rfl, rfl, rfl⟩
+theorem restorePreservesRootAndSession {α : Type u} {RootSpec : α → Prop} {S : Type v}
+    (v : Vessel α RootSpec S) (gen : VerifiedGen α RootSpec) (snapshotId : Option Nat) :
+    RootSpec (v.restore gen snapshotId).active.impl ∧
+    (v.restore gen snapshotId).sessionState = v.sessionState ∧
+    (v.restore gen snapshotId).active = gen ∧
+    (v.restore gen snapshotId).activeSnapshotId = snapshotId :=
+  ⟨gen.satisfiesRoot, rfl, rfl, rfl⟩
 
 end Vessel
 end Theseus

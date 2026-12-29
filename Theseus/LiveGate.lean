@@ -12,8 +12,8 @@ def allowedAxioms : Array Name :=
 /-- Cached base `Environment` imported once from compiled `.olean` modules. -/
 structure LiveEnv where
   baseEnv : Environment
-  onAccept : Option (Json → IO Nat) := none
-  lineage : Option (Nat → IO (Array Json)) := none
+  insertSnapshot : Option (Json → IO Nat) := none
+  loadSnapshotChain : Option (Nat → IO (Array Json)) := none
 
 /-- Initialize `.olean` search path and import `modules` once for repeated fast live checks. -/
 unsafe def initLiveEnvUnsafe (modules : Array Name) : IO LiveEnv := do
@@ -319,18 +319,27 @@ opaque verifyProposalFor {α : Type} {RootSpec : α → Prop} {GenBox PropBox : 
     (active : VerifiedGen α RootSpec) (prop : SourceProposal) :
     IO (CheckResult (RatchetProposal α active.spec))
 
-def notifyAccept (live : LiveEnv) (openNamespace rootSpecExpr : String)
+structure SnapshotRecord where
+  event         : String
+  name          : String
+  openNamespace : String
+  rootSpecExpr  : String
+  prevSpecExpr  : Option String
+  specName      : String
+  specExpr      : String
+  parent        : Option Nat
+  source        : String
+  deriving ToJson, FromJson
+
+def recordSnapshot (live : LiveEnv) (openNamespace rootSpecExpr : String)
     (prevSpecExpr : Option String) (parent : Option Nat) (prop : SourceProposal) :
     IO (Option Nat) := do
-  let some record := live.onAccept | return none
-  some <$> record (json% {
-      event: $(if prevSpecExpr.isNone then "boot" else "evolve"),
-      name: $(prop.name), openNamespace: $(openNamespace),
-      rootSpecExpr: $(rootSpecExpr), prevSpecExpr: $(prevSpecExpr),
-      specName: $(prop.specName), specExpr: $(prop.specExpr),
-      parent: $(parent),
-      source: $(prop.candidateSource openNamespace)
-    })
+  let some write := live.insertSnapshot | return none
+  some <$> write (toJson ({
+      event := if prevSpecExpr.isNone then "boot" else "evolve", name := prop.name,
+      openNamespace, rootSpecExpr, prevSpecExpr, specName := prop.specName,
+      specExpr := prop.specExpr, parent, source := prop.candidateSource openNamespace
+    } : SnapshotRecord))
 
 /--
 Boot a live `Vessel` at Generation 0 by verifying `gen0Prop` against `domain.rootSpecExpr`
@@ -343,8 +352,8 @@ def bootLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : T
   match ← verifyBootGen live domain gen0Prop with
   | .rejected stage reason => return .error s!"Gen 0 boot rejected [{stage}]: {reason}"
   | .admitted g0 axs =>
-      let seq ← notifyAccept live domain.openNamespace domain.rootSpecExpr none none gen0Prop
-      return .ok ({ Vessel.boot g0 initState with cursor := seq }, axs)
+      let snapshotId ← recordSnapshot live domain.openNamespace domain.rootSpecExpr none none gen0Prop
+      return .ok ({ Vessel.boot g0 initState with activeSnapshotId := snapshotId }, axs)
 
 /--
 End-to-end live two-gate evolution on a running `Vessel`:
@@ -367,54 +376,45 @@ def evolveLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S :
       let (v', outcome) := v.evolve checkedProp shadowGate
       match outcome with
       | .committed =>
-          let seq ← notifyAccept live domain.openNamespace domain.rootSpecExpr (some v.active.specExpr)
-            v.cursor prop
-          return ({ v' with cursor := seq }, .committed axs)
+          let snapshotId ← recordSnapshot live domain.openNamespace domain.rootSpecExpr
+            (some v.active.specExpr) v.activeSnapshotId prop
+          return ({ v' with activeSnapshotId := snapshotId }, .committed axs)
       | .rejectedShadow msg  => return (v', .rejectedShadow msg)
       | .rejectedPreBoot s r => return (v', .rejectedPreBoot s r)
 
-private def readSnapshot (row : Json) :
-    Except String (String × String × String × Option String × SourceProposal) := do
-  let event ← row.getObjValAs? String "event"
-  let openNamespace ← row.getObjValAs? String "openNamespace"
-  let rootSpecExpr ← row.getObjValAs? String "rootSpecExpr"
-  let prevSpecExpr ← row.getObjValAs? (Option String) "prevSpecExpr"
-  let name ← row.getObjValAs? String "name"
-  let specName ← row.getObjValAs? String "specName"
-  let specExpr ← row.getObjValAs? String "specExpr"
-  let source ← row.getObjValAs? String "source"
-  return (event, openNamespace, rootSpecExpr, prevSpecExpr,
-    { name, specName, specExpr, implSource := "", proofSource := "", rawSource := some source })
+private def SnapshotRecord.toProposal (snapshot : SnapshotRecord) : SourceProposal :=
+  { name := snapshot.name, specName := snapshot.specName, specExpr := snapshot.specExpr,
+    implSource := "", proofSource := "", rawSource := some snapshot.source }
 
-def restoreLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
+def restoreSnapshot {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
     (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
-    (v : Vessel α RootSpec S) (target : Option Nat)
+    (v : Vessel α RootSpec S) (targetSnapshotId : Option Nat)
     (shadowGate : α → Except String Unit) : IO (Vessel α RootSpec S) := do
-  let some seq := target | throw <| IO.userError "Restore failed: vessel has no snapshot cursor"
-  let some lineage := live.lineage | throw <| IO.userError "Restore failed: no snapshot store attached"
-  let silent : LiveEnv := { live with onAccept := none }
-  let mut replay : Option (Vessel α RootSpec S) := none
-  for row in (← lineage seq) do
-    let (event, ns, rootSpec, prev, prop) ← IO.ofExcept (readSnapshot row)
-    if ns != domain.openNamespace || rootSpec != domain.rootSpecExpr then
-      throw <| IO.userError s!"Restore failed: snapshot `{prop.name}` belongs to another domain"
-    match replay with
-    | none =>
-        if event != "boot" || prev.isSome then
-          throw <| IO.userError s!"Restore failed: snapshot `{prop.name}` is not a boot root"
-        match ← bootLive silent domain prop v.sessionState with
-        | .ok (r, _) => replay := some r
-        | .error e => throw <| IO.userError e
-    | some r =>
-        if event != "evolve" || prev != some r.active.specExpr then
-          throw <| IO.userError s!"Restore failed: snapshot `{prop.name}` does not extend its parent"
-        match ← evolveLive silent domain r prop shadowGate with
-        | (r', .committed _) => replay := some r'
-        | (_, .rejectedPreBoot st reason) =>
-            throw <| IO.userError s!"Restore failed: `{prop.name}` rejected [{st}]: {reason}"
-        | (_, .rejectedShadow reason) =>
-            throw <| IO.userError s!"Restore failed: `{prop.name}` rejected by shadow gate: {reason}"
-  let some r := replay | throw <| IO.userError "Restore failed: empty snapshot lineage"
-  return v.restore r.active (some seq)
+  let some snapshotId := targetSnapshotId
+    | throw <| IO.userError "Restore failed: vessel has no active snapshot"
+  let some loadChain := live.loadSnapshotChain
+    | throw <| IO.userError "Restore failed: no snapshot store attached"
+  let replayEnv : LiveEnv := { live with insertSnapshot := none }
+  let snapshots ← (← loadChain snapshotId).mapM fun row =>
+    IO.ofExcept (fromJson? row : Except String SnapshotRecord)
+  for snapshot in snapshots do
+    if snapshot.openNamespace != domain.openNamespace || snapshot.rootSpecExpr != domain.rootSpecExpr then
+      throw <| IO.userError s!"Restore failed: snapshot `{snapshot.name}` belongs to another domain"
+  let some root := snapshots[0]? | throw <| IO.userError "Restore failed: empty snapshot chain"
+  if root.event != "boot" || root.prevSpecExpr.isSome then
+    throw <| IO.userError s!"Restore failed: snapshot `{root.name}` is not a boot root"
+  let mut replayed ← match ← bootLive replayEnv domain root.toProposal v.sessionState with
+    | .ok (booted, _) => pure booted
+    | .error e => throw <| IO.userError e
+  for snapshot in snapshots[1:] do
+    if snapshot.event != "evolve" || snapshot.prevSpecExpr != some replayed.active.specExpr then
+      throw <| IO.userError s!"Restore failed: snapshot `{snapshot.name}` does not extend its parent"
+    match ← evolveLive replayEnv domain replayed snapshot.toProposal shadowGate with
+    | (next, .committed _) => replayed := next
+    | (_, .rejectedPreBoot stage reason) =>
+        throw <| IO.userError s!"Restore failed: `{snapshot.name}` rejected [{stage}]: {reason}"
+    | (_, .rejectedShadow reason) =>
+        throw <| IO.userError s!"Restore failed: `{snapshot.name}` rejected by shadow gate: {reason}"
+  return v.restore replayed.active (some snapshotId)
 
 end Theseus.LiveGate

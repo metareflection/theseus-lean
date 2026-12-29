@@ -250,7 +250,7 @@ theorem impl_satisfies_next : SpecP1 impl := waterFill_satisfies_p1
     (← evolveLive live allocDomain v3 wfP1Downgrade fairnessShadowGate)
 
   -- Actual rollback restores `SpecP1`, making `wfP1Downgrade` admissible again while preserving session
-  let vRb ← restoreLive live allocDomain v3 v2.cursor fairnessShadowGate
+  let vRb ← restoreSnapshot live allocDomain v3 v2.activeSnapshotId fairnessShadowGate
   assertEq "rollback restores SpecP1" vRb.active.specExpr "SpecP1"
   assertEq "rollback preserves sessionState" vRb.sessionState 1
   let vRe ← expectCommit "post-rollback P1 re-admitted"
@@ -362,7 +362,7 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
   }
   let (v3, rDownNi) ← expectRejectPreBoot "NI P2 -> P1 downgrade" "harness_verify"
     (← evolveLive live queryDomain v3 firstSameP1Prop utilityShadowGate)
-  let vRb ← restoreLive live queryDomain v3 v1.cursor utilityShadowGate
+  let vRb ← restoreSnapshot live queryDomain v3 v1.activeSnapshotId utilityShadowGate
   assertEq "NI rollback restored SpecP1" vRb.active.specExpr "SpecP1"
   let vRe ← expectCommit "post-rollback firstMatch re-admitted"
     (← evolveLive live queryDomain vRb firstSameP1Prop utilityShadowGate)
@@ -395,22 +395,22 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
   assertEq "verified NI composition" safeA safeB
   IO.println s!"  - reflective trace checks:  trigger leak {leakA.outs} vs {leakB.outs}; veto paradox {vetoA.outs} vs {vetoB.outs}; composed NI {safeA.outs}"
 
-private def attachSnapshots (live : LiveEnv) (path : String) : IO LiveEnv := do
+private def openSnapshotStore (live : LiveEnv) (path : String) : IO LiveEnv := do
   if path.isEmpty then throw <| IO.userError "Usage: theseus [--snapshots PATH]"
   let db ← SQLite.open path
   db.exec "PRAGMA busy_timeout = 5000"
   db.exec "CREATE TABLE IF NOT EXISTS snapshots (seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), payload TEXT NOT NULL)"
   return { live with
-    onAccept := some fun json => do
+    insertSnapshot := some fun json => do
       let payload := json.compress
       let ids ← (← db query!"INSERT INTO snapshots (seq, payload) VALUES (NULL, {payload}) RETURNING seq" as Int64).toArray
-      let #[seq] := ids | throw <| IO.userError "Snapshot insert returned no row id"
-      return seq.toInt.toNat
-    lineage := some fun target => do
-      let target := Int64.ofNat target
+      let #[snapshotId] := ids | throw <| IO.userError "Snapshot insert returned no row id"
+      return snapshotId.toInt.toNat
+    loadSnapshotChain := some fun snapshotId => do
+      let snapshotId := Int64.ofNat snapshotId
       let rows ← (← db query!"WITH RECURSIVE chain(seq, parent, payload) AS (
           SELECT seq, json_extract(payload, '$.parent'), payload
-          FROM snapshots WHERE seq = {target}
+          FROM snapshots WHERE seq = {snapshotId}
           UNION ALL
           SELECT s.seq, json_extract(s.payload, '$.parent'), s.payload
           FROM snapshots s JOIN chain c ON s.seq = c.parent AND s.seq < c.seq
@@ -425,7 +425,7 @@ def runDemo (p : Parsed) : IO UInt32 := do
     `Theseus.Examples.NonInterference,
     `Theseus.Examples.Observational
   ]
-  let live ← attachSnapshots live <| match p.flag? "snapshots" with
+  let live ← openSnapshotStore live <| match p.flag? "snapshots" with
     | some flag => flag.as! String
     | none => ":memory:"
   runGateSecurityAudit live

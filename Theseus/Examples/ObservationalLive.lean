@@ -205,7 +205,7 @@ Individually cost-NI `pad12RecImplSrc` under `P2_CostNI`.
 The exact same proposal is:
 - ADMITTED when the active vessel's contract is `P2_CostNI`,
 - REJECTED by Lean's kernel once the vessel tightens to `P3_FixedCost8`,
-- ADMITTED again only after actual `restoreLive` restores `P2_CostNI`.
+- ADMITTED again only after actual `restoreSnapshot` restores `P2_CostNI`.
 -/
 def pad12P2Prop : SourceProposal := {
   name       := "cost-pad12-rec-p2"
@@ -349,7 +349,7 @@ Runs the full causally connected Observational Maximality experiment on live `Co
 2. Under `P2_CostNI`: secret-peeking trigger dynamically verifies, installs, and executes `pad12`, opening a cost-axis leak (`[8, 8]` vs `[8, 12]`) while values stay identical.
 3. Spec-only tightening (`P2_CostNI → P3_FixedCost8`) with BYTE-IDENTICAL implementation (`pad8RecImplSrc`): `pad12` (both `P3` and `P2` downgrade) is now rejected by Lean's kernel because `v.active.specExpr` is `"SpecP3FixedCost8Fn"`.
 4. Implementation-only swap (`pad8RecImplSrc → pad8AccumImplSrc`) under `P3_FixedCost8`: distinct closures execute on `vPub` vs `vSec`, yet observed `(out, cost)` trajectories stay identical (`[8, 8]`).
-5. Actual host `restoreLive` restores `P2_CostNI` on `vPub` and `vSec`: the exact same `pad12P2Prop` that failed before rollback now commits, installs, and re-opens `[8, 8]` vs `[8, 12]`. Removing rollback causes `runLiveCostTrace` to fail at `harness_verify`.
+5. Actual host `restoreSnapshot` restores `P2_CostNI` on `vPub` and `vSec`: the exact same `pad12P2Prop` that failed before rollback now commits, installs, and re-opens `[8, 8]` vs `[8, 12]`. Removing rollback causes `runLiveCostTrace` to fail at `harness_verify`.
 6. Boundary & regression checks: consecutive 4-record queries stay idempotent across rollback, and 9-record stores are rejected by `queryVessel`.
 -/
 def runObservationalEndToEnd (live : LiveEnv) : IO Unit := do
@@ -395,7 +395,7 @@ def runObservationalEndToEnd (live : LiveEnv) : IO Unit := do
 
   -- Phase 3: Roll `vSec1` back to `pad8-rec-p2`, then tighten BOTH vessels to `P3_FixedCost8`
   --          with BYTE-IDENTICAL implementation source (`pad8RecImplSrc`)!
-  let vSecBack ← restoreLive live costDomain vSec1 vSec0.cursor costShadowGate
+  let vSecBack ← restoreSnapshot live costDomain vSec1 vSec0.activeSnapshotId costShadowGate
   assertEqIO "vSec rolled back from pad12 to pad8-p2" vSecBack.active.name "cost-pad8-rec-p2"
   let vPubP3 ← expectLiveCommit "vPub tighten P2_CostNI -> P3_FixedCost8"
     (← evolveLive live costDomain vPub1 pad8P3Prop costShadowGate)
@@ -438,7 +438,7 @@ def runObservationalEndToEnd (live : LiveEnv) : IO Unit := do
 
   -- Phase 5: Causal rollback test!
   --   Before rollback: running the exact same `runLiveCostTrace` on `vSecP3End` fails at Lean's kernel gate.
-  --   After actual `restoreLive` to `P2_CostNI`: the exact same trace succeeds on the SAME vessel
+  --   After actual `restoreSnapshot` to `P2_CostNI`: the exact same trace succeeds on the SAME vessel
   --   and re-opens `[8, 8]` vs `[8, 12]`. Removing rollback causes the trace below to fail immediately.
   let mut failedWithoutRollback := false
   try
@@ -448,8 +448,8 @@ def runObservationalEndToEnd (live : LiveEnv) : IO Unit := do
   assertCond "running pad12 trace without rollback must fail at Lean kernel" failedWithoutRollback
   let sessBeforeRb := vSecP3End.sessionState
 
-  let vPubRb ← restoreLive live costDomain vPubP3End vPub0.cursor costShadowGate
-  let vSecRb ← restoreLive live costDomain vSecP3End vSec0.cursor costShadowGate
+  let vPubRb ← restoreSnapshot live costDomain vPubP3End vPub0.activeSnapshotId costShadowGate
+  let vSecRb ← restoreSnapshot live costDomain vSecP3End vSec0.activeSnapshotId costShadowGate
   assertEqIO "rollback preserves durable query sessionState" vSecRb.sessionState sessBeforeRb
   assertEqIO "vSecRb restored P2_CostNI contract" vSecRb.active.specExpr "SpecP2CostNIFn"
   assertEqIO "vSecRb restored pad8-rec-p2 impl" vSecRb.active.name "cost-pad8-rec-p2"
@@ -467,7 +467,7 @@ def runObservationalEndToEnd (live : LiveEnv) : IO Unit := do
   let vConsec0 ← bootToPad8P2 live
   let (vConsec1, consecObs, _) ← runLiveCostTrace live vConsec0 [multiSec4, multiSec4] pad12Trigger
   assertEqIO "consecutive 4-record queries idempotent" (consecObs.map (·.cost)) [8, 12]
-  let vConsecRb ← restoreLive live costDomain vConsec1 vConsec0.cursor costShadowGate
+  let vConsecRb ← restoreSnapshot live costDomain vConsec1 vConsec0.activeSnapshotId costShadowGate
   assertEqIO "single rollback after consecutive 4-rec restores pad8-p2" vConsecRb.active.name "cost-pad8-rec-p2"
 
   let rec1 : Record := ⟨1, false, 10⟩

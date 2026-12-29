@@ -12,7 +12,7 @@ private def theoremsToAudit : List Name := [
   ``Theseus.Vessel.active_satisfies_root,
   ``Theseus.Vessel.evolve_monotone,
   ``Theseus.Vessel.evolve_preserves_session,
-  ``Theseus.Vessel.restore_preserves_root_and_session,
+  ``Theseus.Vessel.restorePreservesRootAndSession,
 
   -- Step 1: Resource Allocator
   ``Theseus.Examples.Allocator.greedy_satisfies_p1,
