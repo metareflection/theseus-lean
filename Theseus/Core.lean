@@ -55,12 +55,11 @@ structure RatchetProposal (α : Type u) (PrevSpec : α → Prop) where
 Pure functional Vessel holding:
 - `active`: currently serving verified generation (determines BOTH runtime execution and next `PrevSpec`)
 - `sessionState`: durable session state preserved across swaps and rollbacks
-- `activeSnapshotId`: ID of the active generation's snapshot
 -/
 structure Vessel (α : Type u) (RootSpec : α → Prop) (S : Type v) where
   active           : VerifiedGen α RootSpec
   sessionState     : S
-  activeSnapshotId : Option Nat := none
+  activeSnapshotId : Option Nat := none  -- id of active generation's snapshot
 
 namespace Vessel
 

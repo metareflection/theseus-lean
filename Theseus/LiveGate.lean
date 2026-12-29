@@ -12,10 +12,8 @@ def allowedAxioms : Array Name :=
 /-- Cached base `Environment` imported once from compiled `.olean` modules. -/
 structure LiveEnv where
   baseEnv : Environment
-  /-- Stores a snapshot and returns its ID -/
-  insertSnapshot : Option (Json → IO Nat) := none
-  /-- Loads snapshot and ancestors, oldest first -/
-  loadSnapshotChain : Option (Nat → IO (Array Json)) := none
+  insertSnapshot : Option (Json → IO Nat) := none             -- stores snapshot, returns its id
+  loadSnapshotChain : Option (Nat → IO (Array Json)) := none  -- loads snapshot chain, oldest first
 
 /-- Initialize `.olean` search path and import `modules` once for repeated fast live checks. -/
 unsafe def initLiveEnvUnsafe (modules : Array Name) : IO LiveEnv := do
@@ -322,24 +320,15 @@ opaque verifyProposalFor {α : Type} {RootSpec : α → Prop} {GenBox PropBox : 
     IO (CheckResult (RatchetProposal α active.spec))
 
 structure SnapshotRecord where
-  /-- boot for first generation, evolve afterward -/
-  event         : String
-  /-- Generation name -/
-  name          : String
-  /-- Namespace opened around source -/
-  openNamespace : String
-  /-- Lean expression of the root spec -/
-  rootSpecExpr  : String
-  /-- Lean expression of previous spec, none at boot -/
-  prevSpecExpr  : Option String
-  /-- Display name of current spec -/
-  specName      : String
-  /-- Lean expression of current spec -/
-  specExpr      : String
-  /-- Parent snapshot ID, none at boot -/
-  parent        : Option Nat
-  /-- Lean implementation and proofs -/
-  source        : String
+  event         : String         -- boot or evolve
+  name          : String         -- generation name
+  openNamespace : String         -- namespace opened for source
+  rootSpecExpr  : String         -- root spec expression
+  prevSpecExpr  : Option String  -- previous spec expression, none at boot
+  specName      : String         -- current spec display name
+  specExpr      : String         -- current spec expression
+  parent        : Option Nat     -- parent snapshot id, none at boot
+  source        : String         -- implementation and proofs
   deriving ToJson, FromJson
 
 def recordSnapshot (live : LiveEnv) (openNamespace rootSpecExpr : String)
