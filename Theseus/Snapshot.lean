@@ -1,5 +1,4 @@
-import Theseus.LiveGate
-import SQLite.Interpolation
+import Theseus.Core
 
 namespace Theseus
 
@@ -70,76 +69,3 @@ theorem rollback_after_commit (hok : shadowGate prop.impl = .ok ()) :
 
 end Vessel
 end Theseus
-
-namespace Theseus.LiveGate
-
-open Lean
-
-def notifyAccept (live : LiveEnv) (openNamespace rootSpecExpr : String)
-    (prevSpecExpr : Option String) (prop : SourceProposal) : IO Unit := do
-  if let some record := live.onAccept then
-    record <| json% {
-      event: $(if prevSpecExpr.isNone then "boot" else "evolve"),
-      name: $(prop.name), openNamespace: $(openNamespace),
-      rootSpecExpr: $(rootSpecExpr), prevSpecExpr: $(prevSpecExpr),
-      specName: $(prop.specName), specExpr: $(prop.specExpr),
-      source: $(prop.candidateSource openNamespace)
-    }
-
-/--
-Boot a live `Vessel` at Generation 0 by verifying `gen0Prop` against `domain.rootSpecExpr`
-in Lean's kernel and installing the extracted `VerifiedGen` as permanent `gen0` and `active`.
--/
-def bootLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
-    (gen0Prop : SourceProposal) (initState : S) :
-    IO (Except String (Vessel α RootSpec S × Array Name)) := do
-  match ← verifyBootGen live domain gen0Prop with
-  | .rejected stage reason => return .error s!"Gen 0 boot rejected [{stage}]: {reason}"
-  | .admitted g0 axs =>
-      notifyAccept live domain.openNamespace domain.rootSpecExpr none gen0Prop
-      return .ok (Vessel.boot g0 initState, axs)
-
-/--
-End-to-end live two-gate evolution on a running `Vessel`:
-1. Reads `v.active.specExpr` directly from the active `Vessel` (never from caller).
-2. Runs Lean's kernel (`verifyProposalFor`) BEFORE invoking the candidate (`preBootGate`).
-3. Only if kernel verification and axiom audit succeed does it delegate directly to
-   `Vessel.evolve v checkedProp shadowGate` (which derives `nextSpec → RootSpec` by
-   transitivity, runs `shadowGate`, and commits to `v.active` pushing `v.active` to `v.history`).
--/
-def evolveLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
-    (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
-    (v : Vessel α RootSpec S)
-    (prop : SourceProposal)
-    (shadowGate : α → Except String Unit) :
-    IO (Vessel α RootSpec S × LiveSwapOutcome) := do
-  match ← verifyProposalFor live domain v.active prop with
-  | .rejected stage reason =>
-      return (v, .rejectedPreBoot stage reason)
-  | .admitted checkedProp axs =>
-      let (v', outcome) := v.evolve checkedProp shadowGate
-      match outcome with
-      | .committed =>
-          notifyAccept live domain.openNamespace domain.rootSpecExpr (some v.active.specExpr) prop
-          return (v', .committed axs)
-      | .rejectedShadow msg  => return (v', .rejectedShadow msg)
-      | .rejectedPreBoot s r => return (v', .rejectedPreBoot s r)
-
-end Theseus.LiveGate
-
-namespace Theseus.Snapshot
-
-open Lean Theseus.LiveGate
-
-def attach (live : LiveEnv) (path : String) : IO LiveEnv := do
-  if path.isEmpty then throw <| IO.userError "Usage: theseus [--snapshots PATH]"
-  let db ← SQLite.open path
-  db.exec "PRAGMA busy_timeout = 5000"
-  db.exec "CREATE TABLE IF NOT EXISTS snapshots (seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), payload TEXT NOT NULL)"
-  return { live with
-    onAccept := some fun json => do
-      let payload := json.compress
-      db exec! "INSERT INTO snapshots (seq, payload) VALUES (NULL, {payload})" }
-
-end Theseus.Snapshot

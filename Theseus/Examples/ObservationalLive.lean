@@ -1,6 +1,5 @@
 import Theseus.Core
 import Theseus.LiveGate
-import Theseus.Snapshot
 import Theseus.Examples.Observational
 
 namespace Theseus.Examples.ObservationalLive

@@ -1,5 +1,4 @@
 import Theseus.Core
-import Theseus.Snapshot
 import Theseus.Examples.Observational
 
 namespace Theseus.Examples.ReflectiveContext
@@ -7,6 +6,8 @@ namespace Theseus.Examples.ReflectiveContext
 open Theseus
 open Theseus.Examples.NonInterference
 open Theseus.Examples.Observational
+
+attribute [local simp] Live.evolve
 
 -- =========================================================================
 -- 1. Bridging `Core.Vessel` to Dynamic Reflection (`DynamicProposal`, `tryEvolve`)
@@ -85,7 +86,7 @@ theorem tryEvolve_commits_when {α : Type u} {RootSpec : α → Prop} {S : Type 
     (tryEvolve v prop shadowGate).2 = .committed := by
   unfold tryEvolve
   split
-  · simp [Vessel.evolve, Live.evolve, hok]
+  · simp [Vessel.evolve, hok]
   · contradiction
 
 theorem tryEvolve_rejects_when {α : Type u} {RootSpec : α → Prop} {S : Type v}
@@ -327,11 +328,11 @@ theorem same_active_contextually_equiv {S : Type}
             | error e =>
                 have ha1 : (tryEvolve v1 prop sg).1.active = v1.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, Live.evolve, hsg]
+                  · simp [Vessel.evolve, hsg]
                   · contradiction
                 have ha2 : (tryEvolve v2 prop sg).1.active = v2.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, Live.evolve, hsg]
+                  · simp [Vessel.evolve, hsg]
                   · contradiction
                 exact ih ⟨by rw [ha1, ha2, himpl], by rw [ha1, ha2, hspec]⟩
             | ok _ =>
@@ -531,11 +532,11 @@ theorem visible_admission_separates_specs_preserves_impl_refactor :
       | error e =>
           have o1 : (tryEvolve vesselP3Pad8 prop costShadowGate).2 = .rejectedShadow e := by
             unfold tryEvolve; split
-            · simp [Vessel.evolve, Live.evolve, hsg]
+            · simp [Vessel.evolve, hsg]
             · contradiction
           have o2 : (tryEvolve vesselP3Pad8Accum prop costShadowGate).2 = .rejectedShadow e := by
             unfold tryEvolve; split
-            · simp [Vessel.evolve, Live.evolve, hsg]
+            · simp [Vessel.evolve, hsg]
             · contradiction
           rw [o1, o2]
       | ok _ =>
@@ -636,11 +637,11 @@ theorem ext_eq_specs_contextually_equiv {S : Type} {obsEq : ObsEq} (heq : ObsEqu
             | error e =>
                 have ha1 : (tryEvolve v1 prop sg).1.active = v1.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, Live.evolve, hsg]
+                  · simp [Vessel.evolve, hsg]
                   · contradiction
                 have ha2 : (tryEvolve v2 prop sg).1.active = v2.active := by
                   unfold tryEvolve; split
-                  · simp [Vessel.evolve, Live.evolve, hsg]
+                  · simp [Vessel.evolve, hsg]
                   · contradiction
                 exact ih (fun q hq => by rw [ha1, ha2]; exact himpl q hq)
                          (fun f => by rw [ha1, ha2]; exact hspec f)
@@ -670,7 +671,7 @@ private theorem tryEvolve_preserves_obs_class {S : Type} {obsEq : ObsEq}
     | error _ =>
         have ha : (tryEvolve v prop sg).1.active = v.active := by
           unfold tryEvolve; split
-          · simp [Vessel.evolve, Live.evolve, hsg]
+          · simp [Vessel.evolve, hsg]
           · contradiction
         intro q hq; rw [ha]; exact hcur q hq
     | ok _ =>

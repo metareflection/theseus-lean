@@ -1,4 +1,5 @@
 import Theseus
+import Theseus.Snapshot.SQLite
 import Cli
 
 open Cli
