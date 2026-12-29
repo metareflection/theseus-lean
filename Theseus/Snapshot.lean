@@ -3,6 +3,13 @@ import SQLite.Interpolation
 
 namespace Theseus
 
+/--
+Pure functional Vessel holding:
+- `gen0`: permanent unbrickable Generation 0 keel
+- `active`: currently serving verified generation (determines BOTH runtime execution and next `PrevSpec`)
+- `history`: prior committed generations (head is the immediate rollback anchor)
+- `sessionState`: durable session state preserved across swaps and rollbacks
+-/
 structure Vessel (α : Type u) (RootSpec : α → Prop) (S : Type v) extends Live α RootSpec S where
   gen0    : VerifiedGen α RootSpec
   history : List (VerifiedGen α RootSpec)
@@ -11,6 +18,7 @@ namespace Vessel
 
 variable {α : Type u} {RootSpec : α → Prop} {S : Type v}
 
+/-- Boot a Vessel at Generation 0 with initial durable session state. -/
 def boot (g0 : VerifiedGen α RootSpec) (initState : S) : Vessel α RootSpec S :=
   { active := g0, sessionState := initState, gen0 := g0, history := [] }
 
@@ -26,6 +34,11 @@ def evolve : Vessel α RootSpec S × SwapOutcome :=
         | _          => v.history) },
     r.2)
 
+/--
+Host-only rollback: steps back to the previous committed generation (restoring BOTH its
+executable implementation AND its active specification contract), falling back cleanly
+to permanent `gen0` when history is empty (unbrickable rollback).
+-/
 def rollback : Vessel α RootSpec S :=
   match v.history with
   | prev :: rest => { v with active := prev, history := rest }
@@ -42,6 +55,7 @@ theorem evolve_preserves_session :
     (v.evolve prop shadowGate).1.sessionState = v.sessionState :=
   Live.evolve_preserves_session v.toLive prop shadowGate
 
+/-- Law 4 (Unbrickable Rollback): Rollback preserves `RootSpec` and durable session state. -/
 theorem rollback_preserves_root_and_session :
     RootSpec v.rollback.active.impl ∧ v.rollback.sessionState = v.sessionState := by
   unfold rollback
@@ -49,6 +63,7 @@ theorem rollback_preserves_root_and_session :
   | nil => exact ⟨v.gen0.satisfiesRoot, rfl⟩
   | cons prev rest => exact ⟨prev.satisfiesRoot, rfl⟩
 
+/-- Rollback after a committed `evolve` restores the exact previous active generation (code AND spec). -/
 theorem rollback_after_commit (hok : shadowGate prop.impl = .ok ()) :
     (v.evolve prop shadowGate).1.rollback.active = v.active := by
   simp [evolve, Live.evolve, rollback, hok]
@@ -71,6 +86,10 @@ def notifyAccept (live : LiveEnv) (openNamespace rootSpecExpr : String)
       source: $(prop.candidateSource openNamespace)
     }
 
+/--
+Boot a live `Vessel` at Generation 0 by verifying `gen0Prop` against `domain.rootSpecExpr`
+in Lean's kernel and installing the extracted `VerifiedGen` as permanent `gen0` and `active`.
+-/
 def bootLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
     (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
     (gen0Prop : SourceProposal) (initState : S) :
@@ -81,6 +100,14 @@ def bootLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : T
       notifyAccept live domain.openNamespace domain.rootSpecExpr none gen0Prop
       return .ok (Vessel.boot g0 initState, axs)
 
+/--
+End-to-end live two-gate evolution on a running `Vessel`:
+1. Reads `v.active.specExpr` directly from the active `Vessel` (never from caller).
+2. Runs Lean's kernel (`verifyProposalFor`) BEFORE invoking the candidate (`preBootGate`).
+3. Only if kernel verification and axiom audit succeed does it delegate directly to
+   `Vessel.evolve v checkedProp shadowGate` (which derives `nextSpec → RootSpec` by
+   transitivity, runs `shadowGate`, and commits to `v.active` pushing `v.active` to `v.history`).
+-/
 def evolveLive {α : Type} {RootSpec : α → Prop} {GenBox PropBox : Type} {S : Type}
     (live : LiveEnv) (domain : LiveDomain α RootSpec GenBox PropBox)
     (v : Vessel α RootSpec S)

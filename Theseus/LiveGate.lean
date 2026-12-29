@@ -59,6 +59,8 @@ Candidates provide only:
 - `Candidate.impl : <implType>`
 - `Candidate.strengthens : ∀ f, NextSpec f → PrevSpec f`
 - `Candidate.impl_satisfies_next : NextSpec Candidate.impl`
+Root anchoring (`NextSpec → RootSpec`) is derived automatically by transitivity in `Vessel.evolve`
+(and at Gen 0 boot `PrevSpec` is `RootSpec`, so `Candidate.strengthens` discharges it directly).
 -/
 structure SourceProposal where
   name        : String
