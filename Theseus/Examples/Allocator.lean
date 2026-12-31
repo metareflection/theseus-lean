@@ -467,7 +467,6 @@ theorem waterFill_passes_shadow : fairnessShadowGate waterFillFn = .ok () := rfl
 -- =========================================================================
 
 def gen0Greedy : VerifiedGen AllocatorFn SpecP0 := {
-  genId           := 0
   name            := "alloc-greedy"
   specName        := "P0:root"
   specExpr        := "SpecP0"

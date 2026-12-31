@@ -7,6 +7,8 @@ open Theseus
 open Theseus.Examples.NonInterference
 open Theseus.Examples.Observational
 
+attribute [local simp] Vessel.evolve
+
 -- =========================================================================
 -- 1. Bridging `Core.Vessel` to Dynamic Reflection (`DynamicProposal`, `tryEvolve`)
 -- =========================================================================
@@ -47,7 +49,7 @@ noncomputable def tryEvolve {α : Type u} {RootSpec : α → Prop} {S : Type v}
       realizes        := prop.realizes
     } shadowGate
   else
-    ({ v with nextGenId := v.nextGenId + 1 },
+    (v,
      .rejectedPreBoot "strengthens" "proposed spec does not strengthen active spec")
 
 theorem tryEvolve_monotone {α : Type u} {RootSpec : α → Prop} {S : Type v}
@@ -81,7 +83,7 @@ theorem tryEvolve_commits_when {α : Type u} {RootSpec : α → Prop} {S : Type 
     (hok : shadowGate prop.impl = .ok ()) :
     (tryEvolve v prop shadowGate).1.active.impl = prop.impl ∧
     (tryEvolve v prop shadowGate).1.active.spec = prop.nextSpec ∧
-    (tryEvolve v prop shadowGate).2 = .committed v.nextGenId := by
+    (tryEvolve v prop shadowGate).2 = .committed := by
   unfold tryEvolve
   split
   · simp [Vessel.evolve, hok]
@@ -347,7 +349,6 @@ theorem same_active_contextually_equiv {S : Type}
 -- =========================================================================
 
 def genUnpadded : VerifiedGen CostQueryFn SpecP2ValueFn := {
-  genId           := 0
   name            := "cost-unpadded-p2-val"
   specName        := "P2_Value"
   specExpr        := "SpecP2ValueFn"
@@ -482,15 +483,17 @@ theorem traceObsEq_trans {obsEq : ObsEq} (htrans : ObsTransitive obsEq)
 /--
 Rollback causality at the contextual-equivalence level:
 ratcheting `vesselP2Pad8 → vesselP3Pad8` leaves the `P2` contextual class; calling
-`Core.Vessel.rollback` restores `vesselP2Pad8.active`, returning to the `P2` contextual
+`Core.Vessel.restore` restores `vesselP2Pad8.active`, returning to the `P2` contextual
 class (equivalent to `vesselP2Pad8`, distinct from `vesselP3Pad8`).
 -/
 theorem rollback_restores_p2_contextual_class :
-    vesselP3Pad8.rollback.active = vesselP2Pad8.active ∧
-    ContextuallyEquiv ObsCostEq AllContexts costShadowGate vesselP3Pad8.rollback vesselP2Pad8 ∧
-    ¬ ContextuallyEquiv ObsCostEq AllContexts costShadowGate vesselP3Pad8.rollback vesselP3Pad8 := by
-  have hrb : vesselP3Pad8.rollback.active = vesselP2Pad8.active :=
-    Vessel.rollback_after_commit vesselP2Pad8 propPad8P3 costShadowGate rfl
+    (vesselP3Pad8.restore vesselP2Pad8.active none).active = vesselP2Pad8.active ∧
+    ContextuallyEquiv ObsCostEq AllContexts costShadowGate
+      (vesselP3Pad8.restore vesselP2Pad8.active none) vesselP2Pad8 ∧
+    ¬ ContextuallyEquiv ObsCostEq AllContexts costShadowGate
+      (vesselP3Pad8.restore vesselP2Pad8.active none) vesselP3Pad8 := by
+  have hrb : (vesselP3Pad8.restore vesselP2Pad8.active none).active = vesselP2Pad8.active :=
+    rfl
   refine ⟨hrb, ?_, ?_⟩
   · exact same_active_contextually_equiv costShadowGate
       ⟨congrArg VerifiedGen.impl hrb, congrArg VerifiedGen.spec hrb⟩
@@ -503,7 +506,7 @@ theorem rollback_restores_p2_contextual_class :
 
 /-- Boolean projection of whether a swap was admitted. -/
 def isCommitted : SwapOutcome → Bool
-  | .committed _ => true
+  | .committed => true
   | _            => false
 
 /--
@@ -512,7 +515,7 @@ on `[.propose dynPad12P2]` (without even querying), while `vesselP3Pad8` and `ve
 have identical admission decisions on EVERY proposal!
 -/
 theorem visible_admission_separates_specs_preserves_impl_refactor :
-    (tryEvolve vesselP2Pad8 dynPad12P2 costShadowGate).2 = .committed vesselP2Pad8.nextGenId ∧
+    (tryEvolve vesselP2Pad8 dynPad12P2 costShadowGate).2 = .committed ∧
     (tryEvolve vesselP3Pad8 dynPad12P2 costShadowGate).2 =
       .rejectedPreBoot "strengthens" "proposed spec does not strengthen active spec" ∧
     (∀ prop : DynamicProposal CostQueryFn,
@@ -541,7 +544,7 @@ theorem visible_admission_separates_specs_preserves_impl_refactor :
       | ok _ =>
           have o1 := (tryEvolve_commits_when vesselP3Pad8 prop costShadowGate h1 hsg).2.2
           have o2 := (tryEvolve_commits_when vesselP3Pad8Accum prop costShadowGate h2 hsg).2.2
-          rw [o1, o2]; rfl
+          rw [o1, o2]
     · have o1 := (tryEvolve_rejects_when vesselP3Pad8 prop costShadowGate hstr).2
       have o2 := (tryEvolve_rejects_when vesselP3Pad8Accum prop costShadowGate hstr).2
       rw [o1, o2]

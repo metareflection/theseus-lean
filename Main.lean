@@ -1,5 +1,8 @@
 import Theseus
+import SQLite.Interpolation
+import Cli
 
+open Cli
 open Theseus
 open Theseus.LiveGate
 open Theseus.Examples.Allocator
@@ -21,7 +24,7 @@ def assertEq [BEq α] [Repr α] (label : String) (actual expected : α) : IO Uni
 
 def expectCommit (label : String) (res : Vessel α RootSpec S × LiveSwapOutcome) : IO (Vessel α RootSpec S) := do
   match res.2 with
-  | .committed _ _ => return res.1
+  | .committed _ => return res.1
   | .rejectedPreBoot st r =>
       throw <| IO.userError s!"Expected committed [{label}], rejectedPreBoot [{st}]:\n{r}"
   | .rejectedShadow r =>
@@ -34,8 +37,8 @@ def expectRejectPreBoot (label expectedStage : String)
       if st != expectedStage then
         throw <| IO.userError s!"Expected preBoot stage `{expectedStage}` [{label}], got `{st}`"
       return (res.1, s!"[{st}]")
-  | .committed gid _ =>
-      throw <| IO.userError s!"Expected rejectedPreBoot [{label}], but committed gen {gid}"
+  | .committed _ =>
+      throw <| IO.userError s!"Expected rejectedPreBoot [{label}], but committed"
   | .rejectedShadow r =>
       throw <| IO.userError s!"Expected rejectedPreBoot [{label}], got rejectedShadow: {r}"
 
@@ -43,8 +46,8 @@ def expectRejectShadow (label : String)
     (res : Vessel α RootSpec S × LiveSwapOutcome) : IO (Vessel α RootSpec S) := do
   match res.2 with
   | .rejectedShadow _ => return res.1
-  | .committed gid _ =>
-      throw <| IO.userError s!"Expected rejectedShadow [{label}], but committed gen {gid}"
+  | .committed _ =>
+      throw <| IO.userError s!"Expected rejectedShadow [{label}], but committed"
   | .rejectedPreBoot st r =>
       throw <| IO.userError s!"Expected rejectedShadow [{label}], got rejectedPreBoot [{st}]:\n{r}"
 
@@ -155,7 +158,8 @@ theorem impl_satisfies_next : LocalSpec impl := equalShare_satisfies_p0
     let (v', tag) ← expectRejectPreBoot label expectedStage
       (← evolveLive live allocDomain v prop fairnessShadowGate)
     v := v'
-    assertEq s!"{label} leaves gen0 active" v.active.genId 0
+    assertEq s!"{label} keeps gen0 name" v.active.name v0.active.name
+    assertEq s!"{label} keeps gen0 spec" v.active.specExpr v0.active.specExpr
     IO.println s!"  - {label}: rejected {tag}"
 
 -- =========================================================================
@@ -180,7 +184,8 @@ theorem impl_satisfies_next : SpecP0 impl := zeros_satisfies_p0
   }
   let v0 ← expectRejectShadow "zeros fails fairnessShadowGate"
     (← evolveLive live allocDomain v0 zerosProp fairnessShadowGate)
-  assertEq "zeros shadow rejection keeps gen0" v0.active.genId 0
+  assertEq "zeros shadow rejection keeps gen0 name" v0.active.name "alloc-greedy"
+  assertEq "zeros shadow rejection keeps gen0 spec" v0.active.specExpr "SpecP0"
 
   -- Pre-boot rejection: `hybrid` passes all 3 probes, rejected by Lean kernel
   let hybridProp : SourceProposal := {
@@ -245,7 +250,7 @@ theorem impl_satisfies_next : SpecP1 impl := waterFill_satisfies_p1
     (← evolveLive live allocDomain v3 wfP1Downgrade fairnessShadowGate)
 
   -- Actual rollback restores `SpecP1`, making `wfP1Downgrade` admissible again while preserving session
-  let vRb := v3.rollback
+  let vRb ← restoreSnapshot live allocDomain v3 v2.activeSnapshotId fairnessShadowGate
   assertEq "rollback restores SpecP1" vRb.active.specExpr "SpecP1"
   assertEq "rollback preserves sessionState" vRb.sessionState 1
   let vRe ← expectCommit "post-rollback P1 re-admitted"
@@ -357,7 +362,7 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
   }
   let (v3, rDownNi) ← expectRejectPreBoot "NI P2 -> P1 downgrade" "harness_verify"
     (← evolveLive live queryDomain v3 firstSameP1Prop utilityShadowGate)
-  let vRb := v3.rollback.rollback
+  let vRb ← restoreSnapshot live queryDomain v3 v1.activeSnapshotId utilityShadowGate
   assertEq "NI rollback restored SpecP1" vRb.active.specExpr "SpecP1"
   let vRe ← expectCommit "post-rollback firstMatch re-admitted"
     (← evolveLive live queryDomain vRb firstSameP1Prop utilityShadowGate)
@@ -390,7 +395,29 @@ theorem impl_satisfies_next : SpecP1 impl := firstMatch_satisfies_p1
   assertEq "verified NI composition" safeA safeB
   IO.println s!"  - reflective trace checks:  trigger leak {leakA.outs} vs {leakB.outs}; veto paradox {vetoA.outs} vs {vetoB.outs}; composed NI {safeA.outs}"
 
-def main : IO Unit := do
+private def openSnapshotStore (live : LiveEnv) (path : String) : IO LiveEnv := do
+  if path.isEmpty then throw <| IO.userError "Usage: theseus [--snapshots PATH]"
+  let db ← SQLite.open path
+  db.exec "PRAGMA busy_timeout = 5000"
+  db.exec "CREATE TABLE IF NOT EXISTS snapshots (seq INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), payload TEXT NOT NULL)"
+  return { live with
+    insertSnapshot := some fun json => do
+      let payload := json.compress
+      let ids ← (← db query!"INSERT INTO snapshots (seq, payload) VALUES (NULL, {payload}) RETURNING seq" as Int64).toArray
+      let #[snapshotId] := ids | throw <| IO.userError "Snapshot insert returned no row id"
+      return snapshotId.toInt.toNat
+    loadSnapshotChain := some fun snapshotId => do
+      let snapshotId := Int64.ofNat snapshotId
+      let rows ← (← db query!"WITH RECURSIVE chain(seq, parent, payload) AS (
+          SELECT seq, json_extract(payload, '$.parent'), payload
+          FROM snapshots WHERE seq = {snapshotId}
+          UNION ALL
+          SELECT s.seq, json_extract(s.payload, '$.parent'), s.payload
+          FROM snapshots s JOIN chain c ON s.seq = c.parent AND s.seq < c.seq
+        ) SELECT payload FROM chain ORDER BY seq" as String).toArray
+      rows.mapM fun s => IO.ofExcept (Lean.Json.parse s) }
+
+def runDemo (p : Parsed) : IO UInt32 := do
   let live ← initLiveEnv #[
     `Theseus.Core,
     `Theseus.LiveGate,
@@ -398,8 +425,22 @@ def main : IO Unit := do
     `Theseus.Examples.NonInterference,
     `Theseus.Examples.Observational
   ]
+  let live ← openSnapshotStore live <| match p.flag? "snapshots" with
+    | some flag => flag.as! String
+    | none => ":memory:"
   runGateSecurityAudit live
   runAllocatorDemo live
   runNonInterferenceDemo live
   runObservationalEndToEnd live
   IO.println "\nAll end-to-end live Lean-kernel vessel checks, rollbacks, and assertions passed."
+  return 0
+
+def theseusCmd : Cmd := `[Cli|
+  theseus VIA runDemo;
+  "Run the end-to-end live Lean-kernel vessel checks."
+  FLAGS:
+    snapshots : String; "Record accepted generations in the SQLite database at PATH."
+]
+
+def main (args : List String) : IO UInt32 :=
+  theseusCmd.validate args
