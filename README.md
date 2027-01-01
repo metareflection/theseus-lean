@@ -34,6 +34,7 @@ Requires `elan` (which automatically selects the pinned toolchain in [`lean-tool
 
 ```sh
 lake build                            # Build library + executable (0 errors, 0 warnings)
+lake test                             # Run SQLite snapshot integration tests
 lake exe theseus                      # Run live Lean-kernel gate audit + all 3 end-to-end vessels
 lake env lean Tests/AxiomCheck.lean   # Audit all static Theseus.* theorems for zero sorryAx / custom axioms
 ```
